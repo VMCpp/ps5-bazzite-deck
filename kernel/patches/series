@@ -131,3 +131,4 @@
 40-mp1/ps5-boost-gpu-idle.patch                         # oberon governor: a few busy threads with an idle GPU run at 3200 MHz in HOST, BOOST would clock the GPU at 2000+ MHz for nothing
 40-mp1/ps5-cpufreq-load-sum.patch                        # oberon governor: the HOST clock goes by the load of all CPUs together; work that moves from CPU to CPU ran at 1600 MHz
 40-mp1/ps5-boost-gpu-work.patch                         # oberon governor: BOOST goes by the work the GPU does, not by its load at a slow clock; a light game ran the GPU at 2230 MHz
+40-mp1/ps5-gpufreq-two-polls.patch                      # the GPU clock goes by the busier of the last two polls: at 30 pictures a second it went up and down under a steady load
