@@ -1,0 +1,83 @@
+name: Test build
+# One image to try on a console: v3.5.20 with this fork's open pull requests. Not a release: no tag, no channel, no
+# release page. The steps are those of release.yml (kernel) and image.yml (image).
+on:
+  push:
+    branches: [test-build]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ps5-bazzite-bootc
+  DECK: v3.5.20-test1
+  # the Bazzite version v3.5.20 is built on
+  BASE_TAG: stable-45.20261221
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v7
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          df -h /
+      - name: Build
+        run: |
+          REPO="$RUNNER_TEMP/ps5-build" bash kernel/build.sh
+          mkdir -p out
+          cp "$RUNNER_TEMP"/ps5-build/linux-bin/linux-ps5-*.rpm out/
+          sha256sum out/*.rpm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kernel-rpm
+          path: out/*.rpm
+
+  image:
+    needs: kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          df -h /
+      - name: Tests
+        run: for t in tests/*.sh; do bash "$t"; done
+      - uses: actions/download-artifact@v8
+        with:
+          name: kernel-rpm
+          path: image/rpm
+      - name: Build
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash image/build_files/fetch-bt-sync.sh
+          gh release download v3.5.20 --repo VivaLaVent/ps5-bazzite-deck -p bazzite-bootc-loader-v3.5.20.elf -D image/build_files --clobber
+          . loader/pins.env
+          LOADER="$LOADER_REPO@${LOADER_COMMIT:0:12}+$(cat loader/patches/*.patch | sha256sum | cut -c1-12)"
+          REF=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$IMAGE
+          podman build --pull=newer --build-arg BASE_TAG="$BASE_TAG" --build-arg LOADER="$LOADER" \
+            --build-arg IMAGE_VERSION="$(date -u +%Y%m%d).${DECK##*-}" --build-arg DECK="$DECK" --build-arg CHANNEL=stable \
+            -f image/Containerfile -t "$REF:build" .
+          podman run --rm "$REF:build" cat /usr/share/ps5-bazzite-bootc/VERSION
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
+      - name: Push
+        env:
+          REF: ${{ steps.build.outputs.ref }}
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for i in 1 2 3 4; do
+            podman push --digestfile digest "$REF:build" "$REF:${DECK##*-}" && break
+            [ "$i" != 4 ] || exit 1
+            sleep $((i * 30))
+          done
+          echo "$REF:${DECK##*-} is $(cat digest)" | tee -a "$GITHUB_STEP_SUMMARY"
