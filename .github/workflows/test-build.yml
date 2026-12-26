@@ -10,7 +10,7 @@ permissions:
 
 env:
   IMAGE: ps5-bazzite-bootc
-  DECK: v3.5.20-test2
+  DECK: v3.5.20-test3
   # the Bazzite version v3.5.20 is built on
   BASE_TAG: stable-45.20261221
 
