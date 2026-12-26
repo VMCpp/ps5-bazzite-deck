@@ -122,6 +122,7 @@
 60-display/ps5-hdmi-commands.patch                      # HDMI programs built per caller instead of in one shared buffer, every EMC answer checked and refusals logged, no empty VERDE program (WP-HDMI-CORE stage 1)
 60-display/ps5-hdmi-config-reply.patch                  # a short HDMI configuration reply is logged and used, so a Slim or Pro cannot lose its picture over it
 40-mp1/ps5-gpufreq-set-clock.patch                     # the GPU clock governor works from the clock that was set, not from one measured up to 250 ms before: jumps to a heavy load stuttered with BOOST off
+40-mp1/ps5-gpufreq-on-time.patch                       # the GPU's load is looked at every 50 ms also while the CPU is idle: a jump to a heavy load ran up to 5 s at the slow clock
 50-gpu/ps5-scanout-pin-retry.patch                     # a new framebuffer waits for game data to become movable instead of failing the flip, which ended Game Mode
 60-display/ps5-hdmi-standby.patch                      # a TV that turns off while 4K120 is set up no longer loses 4K120 until the next start
 30-salina/ps5-ethernet-gro.patch                      # wired Ethernet: segments of one download go up the network stack together (GRO)
