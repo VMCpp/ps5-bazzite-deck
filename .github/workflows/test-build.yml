@@ -1,6 +1,6 @@
 name: Test build
 # One image to try on a console: v3.5.20 with this fork's open pull requests. Not a release: no tag, no channel, no
-# release page. The steps are those of image.yml.
+# release page. The steps are those of release.yml (kernel) and image.yml (image).
 on:
   push:
     branches: [test-build]
@@ -10,16 +10,36 @@ permissions:
 
 env:
   IMAGE: ps5-bazzite-bootc
-  DECK: v3.5.20-test5
+  DECK: v3.5.20-test6
   # the Bazzite version v3.5.20 is built on
   BASE_TAG: stable-45.20261221
 
 jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v7
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          df -h /
+      - name: Build
+        run: |
+          REPO="$RUNNER_TEMP/ps5-build" bash kernel/build.sh
+          mkdir -p out
+          cp "$RUNNER_TEMP"/ps5-build/linux-bin/linux-ps5-*.rpm out/
+          sha256sum out/*.rpm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kernel-rpm
+          path: out/*.rpm
+
   image:
+    needs: kernel
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
-      actions: read
       contents: read
       packages: write
     steps:
@@ -30,13 +50,10 @@ jobs:
           df -h /
       - name: Tests
         run: for t in tests/*.sh; do bash "$t"; done
-      # version 4's kernel: since then only files of the image changed
       - uses: actions/download-artifact@v8
         with:
           name: kernel-rpm
           path: image/rpm
-          run-id: 52005163805
-          github-token: ${{ github.token }}
       - name: Build
         id: build
         env:
