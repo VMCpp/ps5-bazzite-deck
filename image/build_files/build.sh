@@ -184,17 +184,18 @@ O=/usr/libexec/ogc/os-update
 # Mode (dirtymisfit). spinner is the same animation with Bazzite's logo, without the firmware picture.
 if command -v plymouth-set-default-theme >/dev/null; then plymouth-set-default-theme spinner; else echo "::warning::no plymouth-set-default-theme: the boot splash stays black"; fi
 
-# --- initramfs last (amdgpu loads from it), as Bazzite's build-initramfs.sh
+# --- initramfs last, as Bazzite's build-initramfs.sh
 mkdir -p /var/roothome   # /root links here; dracut fails without it
 cp /usr/lib/os-release /tmp/os-release
 sed -Ei '/^((OSTREE_)?(IMAGE_)?VERSION|PRETTY_NAME|BUILD_ID|BOOTLOADER_NAME|IMAGE_ID)=/d' /usr/lib/os-release
 DRACUT_NO_XATTR=1 dracut --no-hostonly --reproducible --zstd --add ostree --add fido2 --add ps5-ostree-path --add ps5-dumps \
-    --add ps5-rollback \
+    --add ps5-rollback --add ps5-late-amdgpu \
     --kver "$KVER" --force "/usr/lib/modules/$KVER/initramfs.img"
 # the listing goes to a file: piped, grep -q closes the pipe at its match and pipefail turns that into a failure
 lsinitrd "/usr/lib/modules/$KVER/initramfs.img" > /tmp/initramfs.list
 for w in ostree-prepare-root.service.wants/ps5-ostree-path.service initrd.target.wants/ps5-dumps.service \
-    hooks/emergency/20-ps5-rollback-hook.sh usr/bin/ps5-rollback; do
+    hooks/emergency/20-ps5-rollback-hook.sh usr/bin/ps5-rollback etc/modprobe.d/ps5-late-amdgpu.conf \
+    initrd.target.wants/ps5-late-amdgpu.service hooks/emergency/10-ps5-late-amdgpu-hook.sh; do
     grep -q "$w" /tmp/initramfs.list || { echo "initramfs without $w"; exit 1; }
 done
 cp /tmp/os-release /usr/lib/os-release
