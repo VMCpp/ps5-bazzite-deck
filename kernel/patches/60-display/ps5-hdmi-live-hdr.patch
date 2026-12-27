@@ -1,0 +1,154 @@
+From: VMCpp <30407192+VMCpp@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 21:45:25 +0000
+Subject: [PATCH] drm/amd/display: PS5: HDR on and off in the running picture, on request
+
+Entering and leaving HDR sets the output up again, 2 s without a picture
+on FLAVA3. The chip takes its HDR and BT.2020 values in the running
+picture: that is how they are sent after every setup
+(setHdrConfigFlava3()). Nothing else changes with HDR, except at 1080p60
+and 2160p60, where it goes out as 4:2:2.
+
+amdgpu.ps5_live_hdr=1 sends only those values. Into HDR they follow the
+first HDR picture, out of HDR they come before the first SDR one: an HDR
+picture shown as SDR is dull for a moment, the other way round is a
+bright flash.
+
+amdgpu.ps5_audio_resetup=0 leaves out the second setup for the audio
+after a hotplug, to find out whether FLAVA3 needs it.
+
+Both change nothing by default. Neither has run on a console yet.
+---
+ .../gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c | 15 ++++++-
+ .../display/amdgpu_dm/amdgpu_dm_connector.c   | 41 ++++++++++++++++---
+ 2 files changed, 49 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c
+index 6457fddd1..3765d494f 100644
+--- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c
+@@ -5917,6 +5917,7 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
+ 	int crtc_disable_count = 0;
+ #ifdef CONFIG_X86_PS5
+ 	bool ps5_enables = dm_ps5_commit_enables_crtc(state);
++	const struct drm_connector_state *ps5_hdr_on = NULL;
+ #endif
+ 
+ 	trace_amdgpu_dm_atomic_commit_tail_begin(state);
+@@ -6034,7 +6035,9 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
+ 		scaling_changed = is_scaling_state_different(dm_new_con_state,
+ 							     dm_old_con_state);
+ 
+-		if (new_con_state->hdmi.broadcast_rgb != old_con_state->hdmi.broadcast_rgb &&
++		/* the colorspace only gets here without a modeset on the PS5 (dm_ps5_hdr_live()) */
++		if ((new_con_state->hdmi.broadcast_rgb != old_con_state->hdmi.broadcast_rgb ||
++		     new_con_state->colorspace != old_con_state->colorspace) &&
+ 		    dm_old_crtc_state->stream->output_color_space !=
+ 		    amdgpu_dm_get_output_color_space(&dm_new_crtc_state->stream->timing,
+ 						     new_con_state,
+@@ -6077,10 +6080,14 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
+ 		if (hdr_changed) {
+ 			amdgpu_dm_fill_hdr_info_packet(new_con_state, &hdr_packet);
+ 			stream_update.hdr_static_metadata = &hdr_packet;
++		}
+ #ifdef CONFIG_X86_PS5
++		/* Into HDR only with the first HDR picture: SDR shown as HDR is a bright flash. */
++		if (hdr_changed && !old_con_state->hdr_output_metadata)
++			ps5_hdr_on = new_con_state;
++		else if (hdr_changed || output_color_space_changed)
+ 			dm_ps5_set_hdr_config(new_con_state);
+ #endif
+-		}
+ 
+ 		status = dc_stream_get_status(dm_new_crtc_state->stream);
+ 
+@@ -6225,6 +6232,10 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
+ 		}
+ #endif
+ 	}
++#ifdef CONFIG_X86_PS5
++	if (ps5_hdr_on)
++		dm_ps5_set_hdr_config(ps5_hdr_on);
++#endif
+ 
+ 	/* Enable writeback */
+ 	for_each_new_connector_in_state(state, connector, new_con_state, i) {
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c
+index c0dc251fc..fe8ecca02 100644
+--- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c
+@@ -954,6 +954,30 @@ static void dm_ps5_set_hdr_timing(struct dc_crtc_timing *timing,
+ 	timing->pixel_encoding = PIXEL_ENCODING_YCBCR422;
+ 	timing->display_color_depth = COLOR_DEPTH_121212;
+ }
++
++static bool ps5_live_hdr;
++module_param(ps5_live_hdr, bool, 0644);
++MODULE_PARM_DESC(ps5_live_hdr,
++		 "PS5: HDR on and off without setting the display up again, on FLAVA3 except at 1080p60 and 2160p60 (default off)");
++
++/*
++ * FLAVA3 takes HDR and BT.2020 on and off in the running picture, so that needs no setup, which is
++ * 2 s without a picture. Not where the output's format changes with it: dm_ps5_set_hdr_timing().
++ */
++static bool dm_ps5_hdr_live(struct drm_connector *connector,
++			    const struct drm_crtc_state *crtc_state)
++{
++	u8 vic = drm_match_cea_mode(&crtc_state->mode);
++
++	return READ_ONCE(ps5_live_hdr) && ps5_hdmi_ic_is_flava3() &&
++	       dm_ps5_is_hdmi_connector(connector) && vic != 16 && vic != 97;
++}
++#else
++static bool dm_ps5_hdr_live(struct drm_connector *connector,
++			    const struct drm_crtc_state *crtc_state)
++{
++	return false;
++}
+ #endif
+ 
+ STATIC_IFN_KUNIT void fill_stream_properties_from_drm_display_mode(
+@@ -2832,7 +2856,8 @@ amdgpu_dm_connector_atomic_check(struct drm_connector *conn,
+ 		if (IS_ERR(new_crtc_state))
+ 			return PTR_ERR(new_crtc_state);
+ 
+-		new_crtc_state->mode_changed = true;
++		if (!dm_ps5_hdr_live(conn, new_crtc_state))
++			new_crtc_state->mode_changed = true;
+ 	}
+ 
+ 	if (new_con_state->content_type != old_con_state->content_type) {
+@@ -2865,9 +2890,10 @@ amdgpu_dm_connector_atomic_check(struct drm_connector *conn,
+ 		 * set is permissible, however. So only force a
+ 		 * modeset if we're entering or exiting HDR.
+ 		 */
+-		new_crtc_state->mode_changed = new_crtc_state->mode_changed ||
+-			!old_con_state->hdr_output_metadata ||
+-			!new_con_state->hdr_output_metadata;
++		if (!dm_ps5_hdr_live(conn, new_crtc_state))
++			new_crtc_state->mode_changed = new_crtc_state->mode_changed ||
++				!old_con_state->hdr_output_metadata ||
++				!new_con_state->hdr_output_metadata;
+ 	}
+ 
+ 	return 0;
+@@ -3862,6 +3888,11 @@ static void dm_ps5_vrr_withdraw(struct drm_connector *connector)
+ 		drm_connector_set_vrr_capable_property(connector, false);
+ }
+ 
++static bool ps5_audio_resetup = true;
++module_param(ps5_audio_resetup, bool, 0644);
++MODULE_PARM_DESC(ps5_audio_resetup,
++		 "PS5: set a display that appears up a second time for the sound, unless the compositor does (default on)");
++
+ void dm_ps5_hdmi_resetup_work_func(struct work_struct *work)
+ {
+ 	struct amdgpu_display_manager *dm =
+@@ -3888,7 +3919,7 @@ void dm_ps5_hdmi_resetup_work_func(struct work_struct *work)
+ 	WRITE_ONCE(dm->ps5_hdmi_defer, false);
+ 	setups -= dm->ps5_hdmi_setups_before;
+ 	/* none since the hotplug: the compositor keeps its mode. One: that was without audio. */
+-	if (!vrr && !retry && setups > 1)
++	if (!vrr && !retry && setups > (READ_ONCE(ps5_audio_resetup) ? 1 : 0))
+ 		goto unlock;
+ 	/* that first setup needs the one for the audio after it, like any other */
+ 	dm->ps5_hdmi_resetup = vrr || setups;
