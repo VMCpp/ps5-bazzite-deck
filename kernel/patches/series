@@ -134,3 +134,4 @@
 40-mp1/ps5-gpufreq-two-polls.patch                      # the GPU clock goes by the busier of the last two polls: at 30 pictures a second it went up and down under a steady load
 00-base/ftrace-module-symbols.patch                     # upstream for 7.5: a driver loads without a search through all its symbols for every function; amdgpu held up every start for 3 s
 40-mp1/ps5-boost-warm.patch                            # BOOST isn't refused for the hot spot that the load itself makes: HOST kept the chip hotter, with 14 W more
+60-display/ps5-hdmi-one-setup.patch                    # a display that appears after the start: its picture is no longer set up four times before the compositor chooses a mode
