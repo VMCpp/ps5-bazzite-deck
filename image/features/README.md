@@ -17,14 +17,14 @@ kernel's `/sys/firmware/ps5` (the GPU's PCI ID on older kernels), through `/usr/
 | Feature | What it does | Models |
 |---|---|---|
 | `base` | the model library, the model targets and their generator, the per-model differences (`models/`), rescue and emergency shells, firmware staging order, sshd and extra gettys | all |
-| `boot` | the boot partition (`/boot/efi`, `/dev/ps5-boot`), kernel arguments and their restore, the initramfs modules (loader dumps, ostree path, rollback), boot success marker | all |
+| `boot` | the boot partition (`/boot/efi`, `/dev/ps5-boot`), kernel arguments and their restore, the initramfs modules (loader dumps, ostree path, rollback, amdgpu only in the real system), boot success marker | all |
 | `updates` | bootc sync to the boot partition, Steam's OS update channel, the image signing key | all |
 | `install` | first boot settings, root partition growth, swap file, SELinux relabel | all (Pro: old GPU limit removed once) |
 | `reboot` | warm reboot into Linux with kexec, reboot to the PS5 system | all |
 | `power` | `ps5-perf` and the Oberon power settings, clock-gating check, USB runtime power policy | Oberon (original, revised); Pro boost only on the Pro |
 | `graphics` | DirectMesh, the mesh-shader RADV, as the session's Vulkan driver | Oberon |
-| `session` | Game Mode session hooks, autologin clock fix | all |
+| `session` | Game Mode session hooks (waits for the graphics chip, a first picture while Steam starts), autologin clock fix | all |
 | `bluetooth` | IW620, MediaTek and Pro Bluetooth: controller import, connectable mode, revive, a controller that is dead after a wake, the Pro's own address | all (Pro address only on the Pro) |
-| `wifi` | IW620 Wi-Fi driver options, NetworkManager settings, repair service | all |
+| `wifi` | IW620 Wi-Fi driver options, NetworkManager settings, repair service, Bazzite's Wi-Fi migration only once | all |
 
 A new feature is a new folder with `files/` and, if it has units to enable, a `units` file: `build.sh` needs no change.
