@@ -127,6 +127,48 @@ class GpuIds(unittest.TestCase):
         self.assertEqual(self.generated("unknown"), [])
         self.assertEqual(self.generated(None), [], "no kernel answer and no GPU: nothing model-specific")
 
+    def tuned(self, model, conf=None, saved=None, cmdline="quiet", wanted=("ps5-perf", "tuned", "tuned-ppd"), ran=False):
+        """The units ps5-tuned-generator masks, in the folder that goes before /etc."""
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as out:
+            wants = ("etc/systemd/system/multi-user.target.wants", "usr/lib/systemd/system/graphical.target.wants")
+            for d in ("sys/firmware/ps5", "etc/ps5-bazzite-deck", "proc", "run", *wants):
+                os.makedirs(f"{root}/{d}")
+            for u in wanted:
+                os.symlink(f"/usr/lib/systemd/system/{u}.service", f"{root}/{wants[u == 'tuned-ppd']}/{u}.service")
+            if ran:
+                open(f"{root}/run/ps5-perf.lock", "w", encoding="utf-8").close()
+            for path, text in (("sys/firmware/ps5/model", model), ("proc/cmdline", cmdline),
+                               ("etc/ps5-bazzite-deck/perf.conf", conf),
+                               ("etc/ps5-bazzite-deck/oberon-power.json", saved)):
+                if text is not None:
+                    with open(f"{root}/{path}", "w", encoding="utf-8") as f:
+                        f.write(text + "\n")
+            for d in ("normal", "early", "late"):
+                os.mkdir(f"{out}/{d}")
+            subprocess.run(["sh", repo_file("image/features/power/files/usr/lib/systemd/system-generators/"
+                                            "ps5-tuned-generator"), *(f"{out}/{d}" for d in ("normal", "early", "late"))],
+                           check=True, timeout=10,
+                           env={"PS5_ROOT": root, "PS5_LIB": repo_file(self.LIB), "PATH": os.environ["PATH"]})
+            self.assertEqual(os.listdir(out + "/normal") + os.listdir(out + "/late"), [])
+            self.assertEqual({os.readlink(f"{out}/early/{u}") for u in os.listdir(out + "/early")} - {"/dev/null"}, set())
+            return sorted(os.listdir(out + "/early"))
+
+    def test_tuned_generator(self):
+        """TuneD is masked from the start exactly where ps5-perf would do it a moment later."""
+        both = ["tuned-ppd.service", "tuned.service"]
+        self.assertEqual(self.tuned("revised"), both)
+        self.assertEqual(self.tuned("original", saved='{"mode": "universal", "watts_mw": 150000}'), both)
+        self.assertEqual(self.tuned("pro"), [])
+        self.assertEqual(self.tuned("unknown"), [])
+        self.assertEqual(self.tuned("revised", conf="ENABLED=0"), [])
+        self.assertEqual(self.tuned("revised", conf="ENABLED=0\nENABLED=1"), both)
+        self.assertEqual(self.tuned("revised", conf="CPU_BOOST=0"), [])
+        self.assertEqual(self.tuned("revised", saved='{"mode": "host-balanced", "watts_mw": 173000}'), [])
+        self.assertEqual(self.tuned("revised", cmdline="quiet cpufreq.default_governor=schedutil"), [])
+        self.assertEqual(self.tuned("revised", ran=True), [], "ps5-perf ran: its own mask counts")
+        self.assertEqual(self.tuned("revised", wanted=("tuned", "tuned-ppd")), [], "nobody would take the mask over")
+        self.assertEqual(self.tuned("revised", wanted=("ps5-perf", "tuned")), ["tuned.service"])
+
     def test_unit_targets(self):
         """A unit wanted by a model target names one that exists."""
         targets = set(os.listdir(repo_file(self.TARGETS)))

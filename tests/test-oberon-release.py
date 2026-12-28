@@ -463,6 +463,50 @@ class TuneDIsolation(unittest.TestCase):
             self.assertEqual(settings.tuned_isolation_status(),'isolated')
             self.assertEqual(settings.tuned_records(),{unit:{'owned':True,'running':True} for unit in settings.TUNED_UNITS})
 
+    @contextlib.contextmanager
+    def start_masks(self, **kw):
+        # ps5-tuned-generator masked both before systemd read its units; its links go with the next time it does
+        with self.services(pre_masked=settings.TUNED_UNITS, **kw) as (states,calls,command,ctl), tempfile.TemporaryDirectory() as d:
+            start,runtime = Path(d)/'generator.early',Path(d)/'system'
+            for p in (start,runtime): p.mkdir()
+            for unit in settings.TUNED_UNITS: (start/unit).symlink_to('/dev/null')
+            def reads_units(*args):
+                if args[0]=='unmask':
+                    (runtime/args[-1]).unlink(missing_ok=True)
+                    for link in start.iterdir(): link.unlink()
+                ctl(*args)
+            command.side_effect=reads_units
+            with patch.object(settings,'START_MASKS',start),patch.object(settings,'RUNTIME_MASKS',runtime),patch.object(settings,'BOOT_DONE',Path(d)/'done'):
+                yield states,calls,runtime
+
+    def test_start_mask_needs_no_reload(self):
+        with self.start_masks() as (states,calls,runtime):
+            settings.tuned_isolate()
+            self.assertEqual(calls,[])
+            self.assertEqual(settings.tuned_isolation_status(),'isolated')
+            self.assertEqual(settings.tuned_records(),{unit:{'owned':True,'running':True} for unit in settings.TUNED_UNITS})
+            self.assertEqual({p.name:str(p.readlink()) for p in runtime.iterdir()},dict.fromkeys(settings.TUNED_UNITS,'/dev/null'))
+            settings.tuned_isolate()
+            self.assertEqual(calls,[])
+            settings.tuned_restore()
+            self.assertEqual([c[0] for c in calls],['unmask','start','unmask','start'])
+            self.assertTrue(all(st['ActiveState']=='active' for st in states.values()))
+            self.assertEqual(list(runtime.iterdir()),[])
+            self.assertEqual(settings.tuned_start_masks(),[])
+
+    def test_start_mask_goes_when_not_needed(self):
+        # another mode is saved, the governor comes from the command line, or the power interface is not ready
+        for outcome in (dict(return_value=False),dict(return_value=True),dict(side_effect=RuntimeError('not ready'))):
+            with self.subTest(outcome=outcome), self.start_masks() as (states,calls,runtime), \
+                    patch.object(settings,'restore',**outcome),patch.object(settings,'apply_defaults'):
+                if 'side_effect' in outcome:
+                    with self.assertRaisesRegex(RuntimeError,'not ready'): settings.boot_default()
+                else:
+                    settings.boot_default()
+                self.assertEqual(settings.BOOT_DONE.exists(),'side_effect' not in outcome)
+                self.assertTrue(all(st['ActiveState']=='active' for st in states.values()))
+                self.assertFalse(settings.TUNED_STATE.exists())
+
     def test_external_mask_changes_nothing(self):
         with self.services() as (states,calls,_,ctl):
             states['tuned.service'].update(LoadState='masked', UnitFileState='masked')

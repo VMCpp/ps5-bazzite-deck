@@ -1,0 +1,29 @@
+#!/bin/sh
+# TuneD stays off from the first moment where ps5-perf sets the clocks itself. ps5-perf used to mask it during the start,
+# and for that systemd read all its units again: 0.35 s in which nothing else could start, the login included.
+# This mask is for the start only: oberon-power-settings takes it over (tuned_adopt), and from then on its own counts.
+# Arguments: the generator output directories (systemd.generator(7)); the second one goes before /etc.
+EARLY=${2:?usage: ps5-tuned-generator DIR EARLYDIR LATEDIR}
+R=${PS5_ROOT:-}
+CONF=$R/etc/ps5-bazzite-deck
+[ ! -e "$R/run/ps5-perf.lock" ] || exit 0
+. "${PS5_LIB:-/usr/libexec/ps5}/model.sh"
+ps5_has oberon_power || exit 0
+
+wanted() {   # the unit starts by itself
+    for w in "$R"/etc/systemd/system/*.wants/"$1" "$R"/usr/lib/systemd/system/*.wants/"$1"; do
+        [ ! -L "$w" ] || return 0
+    done
+    return 1
+}
+wanted ps5-perf.service || exit 0
+ENABLED=1 CPU_BOOST=1
+# shellcheck source=/dev/null
+[ ! -f "$CONF/perf.conf" ] || . "$CONF/perf.conf"
+[ "$ENABLED$CPU_BOOST" = 11 ] || exit 0
+# the other modes, and a governor from the kernel command line, leave TuneD on
+! grep -qs '"mode": *"host' "$CONF/oberon-power.json" || exit 0
+! grep -qs 'cpufreq\.default_governor=' "$R/proc/cmdline" || exit 0
+for u in tuned.service tuned-ppd.service; do
+    ! wanted "$u" || ln -sf /dev/null "$EARLY/$u"
+done

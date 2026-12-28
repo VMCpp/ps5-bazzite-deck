@@ -23,6 +23,8 @@ SAVED = Path('/etc/ps5-bazzite-deck/oberon-power.json')
 BOOT_DONE = Path('/run/ps5-perf-boot-default')
 TUNED_STATE = Path('/run/ps5-perf-tuned.json')
 TUNED_UNITS = ('tuned-ppd.service', 'tuned.service')
+START_MASKS = Path('/run/systemd/generator.early')  # ps5-tuned-generator's
+RUNTIME_MASKS = Path('/run/systemd/system')  # where systemctl mask --runtime puts them
 CMDLINE = Path('/proc/cmdline')
 STOCK_ALLOWANCE_MW = 173000
 MIN_ALLOWANCE_MW = 60000
@@ -210,8 +212,28 @@ def tuned_isolation_status():
         return 'unavailable'
 
 
-def tuned_restore():
+def tuned_start_masks():
+    # What ps5-tuned-generator masked before systemd read its units, and nobody has taken over yet.
     data = tuned_records()
+    return [unit for unit in TUNED_UNITS
+            if unit not in data and os.path.realpath(START_MASKS / unit) == '/dev/null']
+
+
+def tuned_adopt():
+    # Without that mask these units would run now. It goes when systemd reads its units again, because the generator
+    # doesn't act anymore once LOCK exists: go on with one like systemctl's. systemd needn't read anything for it.
+    units = tuned_start_masks()
+    data = tuned_records()
+    for unit in units:
+        data[unit] = {'owned': True, 'running': True}
+        record_tuned(data)
+        if not (RUNTIME_MASKS / unit).is_symlink():
+            (RUNTIME_MASKS / unit).symlink_to('/dev/null')
+    return data
+
+
+def tuned_restore():
+    data = tuned_adopt()
     # Restore the provider before its bridge; preserve administrator masks.
     for unit in reversed(TUNED_UNITS):
         rec = data.get(unit)
@@ -238,7 +260,7 @@ def tuned_restore():
 
 
 def tuned_isolate():
-    data = tuned_records()
+    data = tuned_adopt()
     present, mask, stop = [], [], []
     for unit in TUNED_UNITS:
         st = tuned_state(unit)
@@ -532,8 +554,13 @@ def boot_default():
     # Apply boot defaults once per boot.
     if BOOT_DONE.exists():
         return
-    if not restore():
-        apply_defaults()
+    try:
+        if not restore():
+            apply_defaults()
+    finally:
+        if tuned_start_masks():
+            # masked for the start, but the clocks stay as they are: TuneD runs after all
+            tuned_restore()
     BOOT_DONE.touch()
 
 
