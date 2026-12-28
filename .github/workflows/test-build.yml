@@ -61,6 +61,11 @@ jobs:
         with:
           name: kernel-rpm
           path: image/rpm
+      - name: The graphics driver and MangoHud from an earlier build
+        uses: actions/cache@v6
+        with:
+          path: prebuilt
+          key: prebuilt-${{ env.BASE_TAG }}-${{ hashFiles('image/mesa/**', 'image/mangohud/**') }}
       - name: Build
         id: build
         env:
@@ -71,7 +76,22 @@ jobs:
           # v3.5.20's, as in the line above: the new loader is not part of this test
           LOADER="ps5-linux/ps5-linux-loader@14276a7bdbd7+88e0502f817c"
           REF=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$IMAGE
-          podman build --pull=newer --build-arg BASE_TAG="$BASE_TAG" --build-arg LOADER="$LOADER" \
+          # compiled again only when their sources or Bazzite's version change: 11 of the image's 20 minutes.
+          # A build context with a stage's name takes that stage's place
+          ready=()
+          for s in radv mangohud; do
+            if [ ! -d "prebuilt/$s/out" ]; then
+              podman build --pull=newer --build-arg BASE_TAG="$BASE_TAG" --target "$s" -t "localhost/$s" -f image/Containerfile .
+              mkdir -p "prebuilt/$s"
+              c=$(podman create "localhost/$s" true)
+              podman cp "$c:/out" "prebuilt/$s/"
+              podman rm "$c"
+            fi
+            ready+=(--build-context "$s=$PWD/prebuilt/$s")
+          done
+          # without it DirectMesh would be missing in every later build too
+          [ -f prebuilt/radv/out/directmesh/libvulkan_radeon.so ]
+          podman build --pull=newer "${ready[@]}" --build-arg BASE_TAG="$BASE_TAG" --build-arg LOADER="$LOADER" \
             --build-arg IMAGE_VERSION="$(date -u +%Y%m%d).${DECK##*-}" --build-arg DECK="$DECK" --build-arg CHANNEL=stable \
             -f image/Containerfile -t "$REF:build" .
           podman run --rm "$REF:build" cat /usr/share/ps5-bazzite-bootc/VERSION
