@@ -81,8 +81,8 @@ initramfs emergency shell, `ps5-rollback` does that by itself (below). The files
 - Off: `bazzite-hardware-setup` (x86 kernel options), `bootloader-update` and greenboot (GRUB), Steam's OS update
   check (updates are `sudo bootc upgrade`; Bazzite's updater needs SELinux, on the PS5 since v3.4.7, so this can come
   back once that is confirmed), `bazzite-rollback-helper` (it rebases to images without the PS5 kernel), the boot
-  splash (its picture takes the HDMI chip 2 s, and the start waited for it). Game Mode's first window has Bazzite's
-  logo instead (`first-picture`), and a start that takes long shows what it waits for (`ps5-slow-start`).
+  splash (its picture takes the HDMI chip 2 s, and the start waited for it). A start that takes long shows what it waits
+  for (`ps5-slow-start`).
 - Steam's OS Update Channel switches between this image's `:stable` and `:beta` (`os-branch-select`).
 - Identity: `os-release` and `image-info.json` name this image, its channel and where to get help.
 - The emergency and rescue shells open without a root password; SSH and the text consoles on tty2 to tty6 are on.

@@ -183,16 +183,6 @@ O=/usr/libexec/ogc/os-update
 # Plymouth's default theme (bgrt) draws around the firmware's logo, and the PS5 has none: a black screen until Game
 # Mode (dirtymisfit). spinner is the same animation with Bazzite's logo, without the firmware picture.
 if command -v plymouth-set-default-theme >/dev/null; then plymouth-set-default-theme spinner; else echo "::warning::no plymouth-set-default-theme: the boot splash stays black"; fi
-# The splash is off (kargs.d/10-ps5.toml). Game Mode's first window has the logo instead (first-picture), as raw pixels:
-# a width for each kind of screen, a quarter as high
-L=/usr/share/ps5-bazzite-deck/logo
-mkdir -p "$L"
-for w in 960 640 480 320; do
-    magick -background black -density 600 /usr/share/pixmaps/fedora_whitelogo.svg -resize "${w}x" -gravity center \
-        -extent "${w}x$((w / 4))" -flatten -depth 8 "BGRA:$L/$w.bgra" || true
-    [ "$(stat -c %s "$L/$w.bgra" 2>/dev/null)" = $((w * w)) ] ||
-        { echo "::warning::no logo $w wide for Game Mode's first window"; rm -f "$L/$w.bgra"; }
-done
 
 # --- initramfs last, as Bazzite's build-initramfs.sh
 mkdir -p /var/roothome   # /root links here; dracut fails without it
