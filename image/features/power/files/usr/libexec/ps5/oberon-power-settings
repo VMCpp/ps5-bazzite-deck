@@ -262,6 +262,8 @@ def tuned_isolate():
     if mask:
         # Record the original service state before changing it.
         record_tuned(data)
+        # During the start they may be about to run. Masked, that fails, and the message brings the text console up.
+        systemctl('stop', *mask)
         # One call for both: each one makes systemd reload all its units, and it starts nothing meanwhile.
         systemctl('mask', '--runtime', *mask)
     if stop:
