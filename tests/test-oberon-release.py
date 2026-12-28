@@ -446,7 +446,7 @@ class TuneDIsolation(unittest.TestCase):
     def test_mask_and_restore_only_owned_units(self):
         with self.services(pre_masked=('tuned-ppd.service',)) as (states,calls,_,ctl):
             settings.tuned_isolate(); settings.tuned_isolate()
-            self.assertEqual(calls,[('mask','--runtime','tuned.service'),('stop','tuned.service')])
+            self.assertEqual(calls,[('stop','tuned.service'),('mask','--runtime','tuned.service'),('stop','tuned.service')])
             self.assertEqual(settings.tuned_isolation_status(),'isolated')
             settings.tuned_restore()
             self.assertEqual(calls[-2:],[('unmask','--runtime','tuned.service'),('start','tuned.service')])
@@ -454,10 +454,12 @@ class TuneDIsolation(unittest.TestCase):
             self.assertEqual(states['tuned-ppd.service']['UnitFileState'],'masked-runtime')
 
     def test_both_units_in_one_call(self):
-        # systemd reloads all units after every mask call, which holds up the start
+        # systemd reloads all units after every mask call, which holds up the start. A start that is still waiting is
+        # cancelled first: masked, it fails with a message on the text console.
         with self.services() as (states,calls,_,ctl):
             settings.tuned_isolate()
-            self.assertEqual(calls,[('mask','--runtime',*settings.TUNED_UNITS),('stop',*settings.TUNED_UNITS)])
+            self.assertEqual(calls,[('stop',*settings.TUNED_UNITS),('mask','--runtime',*settings.TUNED_UNITS),
+                                    ('stop',*settings.TUNED_UNITS)])
             self.assertEqual(settings.tuned_isolation_status(),'isolated')
             self.assertEqual(settings.tuned_records(),{unit:{'owned':True,'running':True} for unit in settings.TUNED_UNITS})
 
