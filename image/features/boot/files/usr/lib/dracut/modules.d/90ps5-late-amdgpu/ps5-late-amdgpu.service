@@ -1,0 +1,8 @@
+[Unit]
+Description=PS5: a picture for a start that is still in the initramfs after 10 s, and what it waits for
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+
+[Service]
+# signal 54 is SIGRTMIN+20: systemd shows its status from here on, as "systemd.show_status=1" does
+ExecStart=/bin/sh -c "sleep 10; modprobe amdgpu; kill -54 1"

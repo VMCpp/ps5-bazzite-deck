@@ -1,3 +1,4 @@
 boot-efi.mount
 ps5-kargs-restore.service
 ps5-boot-success.service
+ps5-slow-start.service

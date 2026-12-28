@@ -1,5 +1,23 @@
 # PS5 Bazzite Deck. gamescope-session-plus sources this after Bazzite's own session file and before it starts gamescope.
 
+# amdgpu loads in the real system (dracut's ps5-late-amdgpu), so the session can be here before it. Without the graphics
+# chip gamescope fails at once, and after a few of those Bazzite sets Steam's files back and goes to the desktop.
+ps5_wait_for_gpu() {
+	local n=0 from trace=
+	case $- in *x*) trace=1 ;; esac
+	{ set +x; } 2>/dev/null
+	from=$(cut -d' ' -f1 /proc/uptime)
+	until [ "$(loginctl show-seat seat0 -P CanGraphical 2>/dev/null)" = yes ] && [ -w "${PS5_RENDER_NODE:-/dev/dri/renderD128}" ]; do
+		n=$((n + 1))
+		[ "$n" -lt "${PS5_GPU_TRIES:-330}" ] || { echo "ps5-session: no graphics chip after 20 s, trying without"; break; }
+		sleep 0.05
+	done
+	[ "$n" = 0 ] || echo "ps5-session: waited for the graphics chip from $from s to $(cut -d' ' -f1 /proc/uptime) s"
+	[ -z "$trace" ] || set -x
+}
+ps5_wait_for_gpu
+unset -f ps5_wait_for_gpu
+
 # DirectMesh is for Steam and the games, not for gamescope itself: as the compositor's driver it drew a coloured block
 # on screen in Game Mode (#78). gamescope starts without it; post_gamescope_start, which runs once gamescope is up and
 # before Steam starts, gives it back to everything started after that.

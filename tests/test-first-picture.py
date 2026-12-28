@@ -127,4 +127,40 @@ play('Steam is there already', [(0, 0, None, 'Steam', UI)], ['Steam'], seconds=1
 play("a window of Steam's that it doesn't know", [(1.0, 1.5, None, 'Steam', b'x\0y\0')], ['black', 'Steam'],
      limits='fp.GIVE_UP = 2')
 play('Steam never comes', [], ['black'], limits='fp.GIVE_UP = 1', seconds=1.5)
+
+# the logo: 640 across, so the one 160 wide is the nearest. 40 lines in the middle, each blue, then green, then red
+os.mkdir(os.path.join(sys.argv[1], 'logo'))
+for width in (160, 320):
+    line = b''.join(c * (width // 4) for c in (b'\xff\0\0\xff', b'\0\xff\0\xff', b'\0\0\xff\xff', b'\0\0\0\xff'))
+    with open(os.path.join(sys.argv[1], 'logo', f'{width}.bgra'), 'wb') as f:
+        f.write(line * (width // 4))
+X.XGetImage.restype = C.c_void_p
+X.XGetImage.argtypes = (C.c_void_p, C.c_ulong, C.c_int, C.c_int, C.c_uint, C.c_uint, C.c_ulong, C.c_int)
+X.XGetPixel.restype = C.c_ulong
+X.XGetPixel.argtypes = (C.c_void_p, C.c_int, C.c_int)
+
+
+def look(name, folder, want):
+    global failed
+    dpy = X.XOpenDisplay(None)
+    root = X.XDefaultRootWindow(dpy)
+    fp.LOGO = folder
+    win = fp.our_window(dpy, root, X.XDefaultScreen(dpy))
+    X.XSync(dpy, 0)
+    image = X.XGetImage(dpy, win, 0, 0, 640, 480, 0xffffffff, fp.Z_PIXMAP)
+    got = [f'{X.XGetPixel(image, x, y) & 0xffffff:06x}' for x, y in
+           ((0, 0), (239, 240), (240, 220), (279, 259), (280, 240), (320, 240), (359, 240), (320, 219), (320, 260),
+            (639, 479))]
+    X.XCloseDisplay(dpy)
+    if got == want:
+        print(f'ok   {name}')
+    else:
+        failed = 1
+        print(f'FAIL {name}: {got}, want {want}')
+
+
+none, blue, green, red = '000000', '0000ff', '00ff00', 'ff0000'
+look('the logo is in the middle, the rest is black', os.path.join(sys.argv[1], 'logo'),
+     [none, none, blue, blue, green, red, red, none, none, none])
+look('without a logo it is all black', '/none', [none] * 10)
 sys.exit(failed)
