@@ -21,6 +21,7 @@ WANTED = ROOT + "/run/ps5-readahead-record"
 PAGE = mmap.PAGESIZE
 GAP = 32                     # pages: two parts this close to each other are read as one
 MAX = 1536 << 20             # bytes in all
+ONCE = 32                    # pages: the kernel reads no more than a drive's read-ahead for one request, and drops the rest
 # games, what belongs to them, and what a start doesn't show
 SKIP = {"steamapps", "compatibilitytools.d", "logs", "dumps", "librarycache", "userdata", "depotcache"}
 libc = ctypes.CDLL(None, use_errno=True)
@@ -128,9 +129,10 @@ def read(line):
         return 0
     try:
         for part in parts.split(","):
-            a, _, b = part.partition("+")
-            os.posix_fadvise(fd, int(a) * PAGE, int(b) * PAGE, os.POSIX_FADV_WILLNEED)
-            n += int(b) * PAGE
+            first, count = map(int, part.split("+"))
+            for at in range(first, first + count, ONCE):
+                os.posix_fadvise(fd, at * PAGE, min(ONCE, first + count - at) * PAGE, os.POSIX_FADV_WILLNEED)
+            n += count * PAGE
     except (OSError, ValueError):
         pass
     finally:
