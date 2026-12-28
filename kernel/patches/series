@@ -146,3 +146,7 @@
 60-display/ps5-usbc-quiet-poll.patch                    # USB-C: the port controller is asked only when there is something to log, not every second (WP-GPU-INT)
 60-display/ps5-hdmi-bridge.patch                        # the HDMI chip is a DRM bridge behind amdgpu's encoder, no change in what is sent to it (WP-HDMI-CORE stage 3a)
 60-display/ps5-hdmi-state.patch                         # one state machine decides when the HDMI output is set up again, hdmi.state_machine=0 off (WP-HDMI-CORE stage 3b)
+60-display/ps5-hdmi-one-setup.patch                     # FLAVA3: a new display is set up once, by the compositor, then only its sound again; hdmi.one_setup=0 off
+60-display/ps5-hdmi-live-hdr.patch                      # FLAVA3: HDR on and off in the running picture, without a new setup; amdgpu.ps5_live_hdr=0 off
+60-display/ps5-flava3-off-time.patch                    # FLAVA3: a setup takes 0.3 to 0.5 s less, the time the output is off already counts; hdmi.off_ms
+60-display/ps5-flava3-frl-yuv422.patch                  # hdmi.frl_yuv422=1: 4K120 on FLAVA3 as 4:2:2 with 10 bits per colour instead of RGB with 6
