@@ -1,0 +1,100 @@
+From: VMCpp <30407192+VMCpp@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 20:21:44 +0000
+Subject: [PATCH] PS5: gpufreq: a hot spot under a sudden load no longer keeps
+ BOOST out
+
+HOST hands over to BOOST only while the chip is 5 C below its limit. The
+permission is a lease of 2 s, but one sample above the boundary ended it at
+once. A sudden heavy load makes such a sample within 0.1 s, before the CPU
+governor has seen the load. HOST then runs the GPU at its highest clock and
+keeps the chip above the boundary, so BOOST stays out until the load ends.
+
+On a Slim that happened in 5 of 20 jumps from a light load to 67% of the
+full clock. Ten of them with the temperature recorded, the same work:
+
+  BOOST, 7 jumps     2100 MHz, 72 W, 78 C, at most 83 C
+  refused, 3 jumps   2230 MHz, 86 W, 83 C, at most 87 C
+
+Let the lease run out by itself. The margin stays: without a sample below
+the boundary for 2 s, BOOST is refused as before. A failed read ends the
+lease at once, and none is used while the thermal limit binds.
+
+diff --git a/drivers/ps5/gpufreq.c b/drivers/ps5/gpufreq.c
+index 214a79b4d..aa3b0e2c1 100644
+--- a/drivers/ps5/gpufreq.c
++++ b/drivers/ps5/gpufreq.c
+@@ -401,6 +401,20 @@ static int boost_admission_boundary(int target)
+ 	return min(target, 85000);
+ }
+ 
++/*
++ * HOST may hand over to BOOST for 2 s after the last sample below the boundary. A sample
++ * above it doesn't end that at once: a sudden load heats a spot past the boundary within
++ * 0.1 s, before the CPU governor has seen the load. HOST then runs the GPU at its highest
++ * clock and keeps the chip that hot, and BOOST, which does the same work with less power,
++ * would stay out for as long as the load lasts.
++ */
++static unsigned long boost_ready_until(unsigned long until, int ret, int temp, int boundary)
++{
++	if (ret)
++		return 0;
++	return temp < boundary ? jiffies + msecs_to_jiffies(2000) : until;
++}
++
+ /* HOST integral control only; native firmware owns BOOST cooling. */
+ static void ps5_gpufreq_thermal(struct work_struct *work)
+ {
+@@ -439,11 +453,14 @@ static void ps5_gpufreq_thermal(struct work_struct *work)
+ 		gf->limit = limit;
+ 	}
+ 	if (ps5_mp1_clock_active()) {
+-		/* No fresh HOST admission on a failed temperature read. Already
++		/*
++		 * No fresh HOST admission on a failed temperature read. Already
+ 		 * acknowledged BOOST retains its GPU lease. Firmware faults
+-		 * remain checked. */
+-		gf->clock_ready_until = !ret && temp < admission_target - 5000 &&
+-			gf->limit == gf->max_mhz ? jiffies + msecs_to_jiffies(2000) : 0;
++		 * remain checked, and gpufreq_apply allows none while the
++		 * thermal limit binds.
++		 */
++		gf->clock_ready_until = boost_ready_until(gf->clock_ready_until, ret, temp,
++							  admission_target - 5000);
+ 	}
+ 	/* Retry only from a valid demand/thermal lease after a lower clock ACK. */
+ 	gf->max_retry_permit = false;
+diff --git a/drivers/ps5/gpufreq_test.c b/drivers/ps5/gpufreq_test.c
+index 127e9e6f0..155c39bbc 100644
+--- a/drivers/ps5/gpufreq_test.c
++++ b/drivers/ps5/gpufreq_test.c
+@@ -99,9 +99,30 @@ static void gpufreq_test_two_polls(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, gpufreq_test_poll(gf, dev, 500, 60), 100);
+ }
+ 
++/* A hot spot under a sudden load must not keep BOOST out; heat that stays must. */
++static void gpufreq_test_boost_ready(struct kunit *test)
++{
++	const int boundary = 80000;
++	unsigned long until, now = jiffies;
++
++	until = boost_ready_until(0, 0, 68000, boundary);
++	KUNIT_EXPECT_TRUE(test, time_after(until, now + msecs_to_jiffies(1900)));
++
++	/* the load comes, a spot is at 84 C: ready for the rest of the 2 s, not longer */
++	KUNIT_EXPECT_EQ(test, boost_ready_until(until, 0, 84000, boundary), until);
++	KUNIT_EXPECT_EQ(test, boost_ready_until(until, 0, 80000, boundary), until);
++
++	/* never cool enough: never ready */
++	KUNIT_EXPECT_EQ(test, boost_ready_until(0, 0, 84000, boundary), 0);
++
++	/* no temperature, no admission */
++	KUNIT_EXPECT_EQ(test, boost_ready_until(until, -EIO, 0, boundary), 0);
++}
++
+ static struct kunit_case gpufreq_test_cases[] = {
+ 	KUNIT_CASE(gpufreq_test_status_clock),
+ 	KUNIT_CASE(gpufreq_test_two_polls),
++	KUNIT_CASE(gpufreq_test_boost_ready),
+ 	{}
+ };
+ 
