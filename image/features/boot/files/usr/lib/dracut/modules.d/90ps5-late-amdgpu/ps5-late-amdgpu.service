@@ -1,0 +1,7 @@
+[Unit]
+Description=PS5: the graphics driver, for a start that is still in the initramfs after 10 s
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+
+[Service]
+ExecStart=/bin/sh -c "sleep 10 && exec modprobe amdgpu"
