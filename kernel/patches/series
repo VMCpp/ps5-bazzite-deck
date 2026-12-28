@@ -162,3 +162,4 @@
 40-mp1/ps5-boost-gpu-work.patch                         # oberon governor: BOOST goes by the work the GPU does, not by its load at a slow clock; a light game ran the GPU at 2230 MHz
 40-mp1/ps5-gpufreq-two-polls.patch                      # the GPU clock goes by the busier of the last two polls: at 30 pictures a second it went up and down under a steady load
 40-mp1/ps5-boost-warm.patch                            # BOOST isn't refused for the hot spot that the load itself makes: HOST kept the chip hotter, with 14 W more
+40-mp1/ps5-start-boost.patch                           # oberon governor: every load gets BOOST for the first 15 s, a start waits for one busy thread after the other
