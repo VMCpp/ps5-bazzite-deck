@@ -143,3 +143,13 @@
 60-display/ps5-hdmi-live-hdr.patch                     # FLAVA3: HDR on and off in the running picture, without a new setup; amdgpu.ps5_live_hdr=0 off
 60-display/ps5-flava3-frl-yuv422.patch                 # hdmi.frl_yuv422=1: 4K120 on FLAVA3 as 4:2:2 with 10 bits per colour instead of RGB with 6
 60-display/ps5-flava3-off-time.patch                   # FLAVA3: a setup takes 0.3 to 0.5 s less, the time the output is off already counts; hdmi.off_ms
+40-mp1/ps5-gpufreq-set-clock.patch                     # the GPU clock governor works from the clock that was set, not from one measured up to 250 ms before: jumps to a heavy load stuttered with BOOST off
+40-mp1/ps5-gpufreq-on-time.patch                       # the GPU's load is looked at every 50 ms also while the CPU is idle: a jump to a heavy load ran up to 5 s at the slow clock
+50-gpu/ps5-scanout-pin-retry.patch                     # a new framebuffer waits for game data to become movable instead of failing the flip, which ended Game Mode
+40-mp1/ps5-boost-release.patch                         # oberon governor: BOOST is left for a HOST clock that carries the load, instead of 800 MHz and back every 0.1 s
+40-mp1/ps5-idle-1600.patch                             # oberon governor: idle at 1600 MHz, 800 saves 0.02 W and every burst of work starts at half the speed
+40-mp1/ps5-boost-gpu-idle.patch                         # oberon governor: a few busy threads with an idle GPU run at 3200 MHz in HOST, BOOST would clock the GPU at 2000+ MHz for nothing
+40-mp1/ps5-cpufreq-load-sum.patch                        # oberon governor: the HOST clock goes by the load of all CPUs together; work that moves from CPU to CPU ran at 1600 MHz
+40-mp1/ps5-boost-gpu-work.patch                         # oberon governor: BOOST goes by the work the GPU does, not by its load at a slow clock; a light game ran the GPU at 2230 MHz
+40-mp1/ps5-gpufreq-two-polls.patch                      # the GPU clock goes by the busier of the last two polls: at 30 pictures a second it went up and down under a steady load
+40-mp1/ps5-boost-warm.patch                            # BOOST isn't refused for the hot spot that the load itself makes: HOST kept the chip hotter, with 14 W more
