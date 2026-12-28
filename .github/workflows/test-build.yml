@@ -1,5 +1,5 @@
 name: Test build
-# One image to try on a console: the official main for v3.5.24 with what this fork still has on top.
+# One image to try on a console: the official main after v3.5.24 with what this fork still has on top.
 # Not a release: no tag, no channel, no release page. The steps are those of release.yml (kernel) and image.yml (image).
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
 
 env:
   IMAGE: ps5-bazzite-bootc
-  DECK: v3.5.24-test13
+  DECK: v3.5.24-test15
   # the Bazzite version of the official v3.5.23
   BASE_TAG: stable-45.20261228
 
