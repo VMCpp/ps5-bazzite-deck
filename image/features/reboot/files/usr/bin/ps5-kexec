@@ -109,6 +109,15 @@ def with_pro_firmware(ifd):
     return out
 
 
+def try_options(path):
+    """What "ps5-try" wants added to this restart. The file is in /run, so it is gone after it."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return " ".join(f.read().split())
+    except OSError:
+        return ""
+
+
 def load(args):
     if os.path.exists(args.reboot_flag):
         print("reboot to the PS5 system requested: not loading a kernel")
@@ -118,6 +127,10 @@ def load(args):
         print("boot partition not found and no BLS entry on /boot: normal reboot")
         return 0
     kernel, initrd, cmdline_str, cmdline_src, mount_point = target
+    extra = try_options(args.try_options)
+    if extra:
+        cmdline_str = f"{cmdline_str} {extra}"
+        print(f"for this restart only: {extra}")
     kfd = ifd = -1
     try:
         if args.dry_run:
@@ -171,6 +184,7 @@ def main():
     p.add_argument("--boot", default="/boot", help="path to /boot for BLS fallback")
     p.add_argument("--esp", default=None, help="override ESP boot directory")
     p.add_argument("--reboot-flag", default="/run/ps5-reboot-to-ps5", help=argparse.SUPPRESS)
+    p.add_argument("--try-options", default="/run/ps5-try-options", help=argparse.SUPPRESS)
     p.add_argument("--dry-run", action="store_true", help="resolve boot target without calling kexec_file_load")
     args = p.parse_args()
     if not args.cmd:

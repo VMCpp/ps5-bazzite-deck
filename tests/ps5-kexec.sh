@@ -60,3 +60,24 @@ check "ESP present: reads ESP cmdline.txt" "$(grep -c "esp_opt=1" <<< "$OUT")" 1
 touch "$T/reboot-to-ps5"
 OUT=$(python3 -I "$KEXEC" load --esp "$E" --boot "$B" --reboot-flag "$T/reboot-to-ps5" --dry-run)
 check "reboot-to-ps5 flag: skips kexec load" "$(grep -c 'not loading a kernel' <<< "$OUT")" 1
+
+# 7. ps5-try: options for one restart
+TRY=$(dirname "$KEXEC")/ps5-try
+export PS5_TRY_FILE=$T/try PS5_WARM_FLAG=$T/warm
+load() { python3 -I "$KEXEC" load --esp "$1" --boot "$B" --reboot-flag "$T/no-flag" --try-options "$T/try" --dry-run; }
+check "ps5-try: a normal restart has nothing added" "$(load "$T/missing" | grep -c 'this restart only')" 0
+check "ps5-try: refused while restarts go through the PS5 system" "$(sh "$TRY" amdgpu.ps5_cu_unlock=3 2>&1 | grep -c 'ps5-warm-reboot on')" 1
+[ ! -e "$T/try" ] || { echo "FAIL ps5-try: wrote its file although it refused"; exit 1; }
+touch "$T/warm"
+sh "$TRY" amdgpu.ps5_cu_unlock=3 ps5_cpufreq.start_ms=0 > /dev/null
+check "ps5-try: shows what is coming" "$(sh "$TRY")" "The next restart also gets: amdgpu.ps5_cu_unlock=3 ps5_cpufreq.start_ms=0"
+OUT=$(load "$T/missing")
+check "ps5-try: added at the end, after the installed options" "$(sed -n 's/^cmdline: .*karg=new/karg=new/p' <<< "$OUT" | tr -s ' ')" "karg=new amdgpu.ps5_cu_unlock=3 ps5_cpufreq.start_ms=0"
+check "ps5-try: also with the boot USB drive" "$(load "$E" | sed -n 's/^cmdline: //p')" "root=UUID=r rw esp_opt=1 amdgpu.ps5_cu_unlock=3 ps5_cpufreq.start_ms=0"
+check "ps5-try: the installed options stay as they are" "$(cat "$B"/loader/entries/*.conf "$E/cmdline.txt" | grep -c cu_unlock)" 0
+for bad in root=/dev/sda ostree=/x init=/bin/sh 'a b' '$(id)' '-x' ''; do
+    if sh "$TRY" "$bad" > /dev/null 2>&1 && [ -n "$bad" ]; then echo "FAIL ps5-try: took '$bad'"; exit 1; fi
+done
+check "ps5-try: a refused option changes nothing" "$(sh "$TRY")" "The next restart also gets: amdgpu.ps5_cu_unlock=3 ps5_cpufreq.start_ms=0"
+sh "$TRY" off > /dev/null
+check "ps5-try off: normal again" "$(load "$T/missing" | grep -c cu_unlock)" 0
