@@ -1,5 +1,5 @@
 From: VMCpp <30407192+VMCpp@users.noreply.github.com>
-Date: Mon, 28 Dec 2026 15:30:00 +0000
+Date: Mon, 28 Dec 2026 16:45:00 +0000
 Subject: [PATCH] drm/amd/display: PS5: HDR on and off in the running picture
 
 Entering and leaving HDR sets the output up again, 2.2 s without a picture on
@@ -13,10 +13,11 @@ picture: SDR shown as HDR is a bright flash. Into HDR they come once it has
 been on for 0.5 s, and until then an HDR picture is only dull.
 
 Steam turns HDR on at every start and when a display appears, and off again
-0.2 s later if the user has it off. Without the wait an LG C1 answered with
-its HDR sign, a dark moment and once a white flash. The wait has to cover
-the HDR packet of the DP stream too: the chip passes that on by itself. So
-all of it waits, and then comes with an empty commit.
+0.2 s later if the user has it off. An LG C1 answers that with its HDR sign
+and a dark moment, and once with a white flash. So all of HDR is held back
+for that time, the packet in the DP stream too, and then comes with an empty
+commit. The EOTF tells whether HDR is on: with HDR off, gamescope leaves
+metadata there that says SDR.
 
 Tried on a Slim with that TV, HDR switched six times: in the TV's own log
 its link is never lost and the picture is dark for 0.35 s each time, while
@@ -104,7 +105,7 @@ index ec6a30b9d..0beead822 100644
  
  	return 0;
 diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_ps5.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_ps5.c
-index 531a61b20..e6e86d29e 100644
+index 531a61b20..709be7cf0 100644
 --- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_ps5.c
 +++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_ps5.c
 @@ -32,6 +32,7 @@
@@ -115,7 +116,7 @@ index 531a61b20..e6e86d29e 100644
  
  #define PS5_HOTPLUG_RETRIES		3
  
-@@ -936,6 +937,108 @@ void amdgpu_dm_ps5_set_hdr_config(const struct drm_connector_state *state)
+@@ -936,6 +937,117 @@ void amdgpu_dm_ps5_set_hdr_config(const struct drm_connector_state *state)
  				dm_ps5_bt2020(state));
  }
  
@@ -135,6 +136,14 @@ index 531a61b20..e6e86d29e 100644
 +
 +	return READ_ONCE(ps5_live_hdr) && ps5_hdmi_get_caps().live_hdr &&
 +	       dm_ps5_is_hdmi_connector(connector) && vic != 16 && vic != 97;
++}
++
++/* Metadata alone is no HDR: with HDR off, gamescope leaves some there that says SDR. */
++static bool dm_ps5_hdr_on(const struct drm_connector_state *state)
++{
++	struct hdmi_drm_infoframe frame;
++
++	return dm_ps5_hdr_frame(state, &frame) && frame.eotf != HDMI_EOTF_TRADITIONAL_GAMMA_SDR;
 +}
 +
 +/* An empty commit on @connector: amdgpu_dm_ps5_hold_hdr() has something for it. */
@@ -175,7 +184,7 @@ index 531a61b20..e6e86d29e 100644
 +	drm_for_each_connector_iter(connector, &iter) {
 +		const struct drm_connector_state *state = connector->state;
 +
-+		if (!dm_ps5_is_hdmi_connector(connector) || !state->hdr_output_metadata ||
++		if (!dm_ps5_is_hdmi_connector(connector) || !dm_ps5_hdr_on(state) ||
 +		    !state->crtc || !state->crtc->state->active)
 +			continue;
 +		WRITE_ONCE(dm->ps5_hdr_due, true);
@@ -192,24 +201,25 @@ index 531a61b20..e6e86d29e 100644
 + * HDR in the running picture. The display hears of it going off before the first SDR picture: SDR
 + * shown as HDR is a bright flash. It hears of it going on once it has stayed on: Steam turns HDR on
 + * for 0.2 s at every start and when a display appears, and a TV answers with its HDR sign and a
-+ * dark moment. Until then nothing of it may reach the DP stream either, the chip passes the HDR
-+ * packet on by itself.
++ * dark moment. Until then all of it is held back, in the DP stream too.
 + */
 +void amdgpu_dm_ps5_hold_hdr(struct amdgpu_display_manager *dm,
 +			    const struct drm_connector_state *old_state,
 +			    const struct drm_connector_state *new_state,
 +			    bool *hdr_changed, bool *colorspace_changed)
 +{
++	bool on;
++
 +	if (!dm_ps5_is_hdmi_connector(new_state->connector))
 +		return;
 +
-+	if (xchg(&dm->ps5_hdr_due, false) && new_state->hdr_output_metadata) {
++	on = dm_ps5_hdr_on(new_state);
++	if (xchg(&dm->ps5_hdr_due, false) && on) {
 +		*hdr_changed = true;
 +		*colorspace_changed = true;
 +	} else if (!*hdr_changed && !*colorspace_changed) {
 +		return;
-+	} else if (new_state->hdr_output_metadata &&
-+		   (!old_state->hdr_output_metadata || READ_ONCE(dm->ps5_hdr_held))) {
++	} else if (on && (!dm_ps5_hdr_on(old_state) || READ_ONCE(dm->ps5_hdr_held))) {
 +		*hdr_changed = false;
 +		*colorspace_changed = false;
 +		if (!xchg(&dm->ps5_hdr_held, true))
@@ -224,7 +234,7 @@ index 531a61b20..e6e86d29e 100644
  /* The end of the atomic check, the streams are final: tell the bridge what comes. */
  int amdgpu_dm_ps5_atomic_check(struct drm_atomic_commit *state)
  {
-@@ -1091,6 +1194,7 @@ void amdgpu_dm_ps5_hw_init(struct amdgpu_display_manager *dm)
+@@ -1091,6 +1203,7 @@ void amdgpu_dm_ps5_hw_init(struct amdgpu_display_manager *dm)
  	INIT_DELAYED_WORK(&dm->ps5_hdmi_resetup_work, dm_ps5_hdmi_resetup_work_func);
  	INIT_DELAYED_WORK(&dm->ps5_underflow_work, dm_ps5_underflow_work_func);
  	INIT_WORK(&dm->ps5_frl_fallback_work, dm_ps5_frl_fallback_work_func);
@@ -232,7 +242,7 @@ index 531a61b20..e6e86d29e 100644
  	dm->ps5_hdmi_resetup_until = jiffies;
  	ps5_hdmi_set_failure_handler(dm_ps5_hdmi_failed, dm);
  	/* from now on the bridge reports displays and may re-arm the output */
-@@ -1109,6 +1213,7 @@ void amdgpu_dm_ps5_hw_fini(struct amdgpu_display_manager *dm)
+@@ -1109,6 +1222,7 @@ void amdgpu_dm_ps5_hw_fini(struct amdgpu_display_manager *dm)
  	cancel_delayed_work_sync(&dm->ps5_hdmi_resetup_work);
  	cancel_delayed_work_sync(&dm->ps5_underflow_work);
  	cancel_work_sync(&dm->ps5_frl_fallback_work);

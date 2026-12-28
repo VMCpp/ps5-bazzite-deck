@@ -1,9 +1,13 @@
 #!/usr/bin/python3
-"""A black window in Game Mode, for a moment, before Steam has its own.
+"""A black window in Game Mode until Steam has its own.
 
 gamescope sends nothing to the TV before there is a window to show, and the first picture switches the TV to its Game
 Mode resolution and refresh rate. On the PS5 that switch takes 1.7 to 2 s, and the TV itself needs a moment after it.
-With this window all that is over before Steam's first picture. It goes away again as soon as gamescope has shown it.
+With this window all that is over before Steam's first picture.
+
+Without a window gamescope keeps showing the last one's picture. Steam's update window is there for a few hundredths of
+a second at every start, plain white, so the TV would stay white until Steam's own window has something to show, 3 to 4 s
+later. So the black window comes back whenever there is no other one, until Steam's own is there.
 
 Early in its start Steam turns HDR on, and off again if you have it off. Where each of the two sets the TV up again and
 holds up gamescope, the window only comes when Steam has settled that, about 2 s before its own.
@@ -19,7 +23,8 @@ GIVE_UP = 120           # seconds
 SETTLED = 0.3           # seconds without a change of the HDR switch: Steam's on and off are 0.2 s apart
 TOLD = 1                # seconds gamescope gets to say what the TV can do: it does so as soon as it runs
 NO_WORD = 5             # seconds after which the window comes without a word from Steam about HDR
-SHOWN = 0.3             # seconds the window stays once gamescope has picked it: it draws within a few hundredths
+STAYS = 0.3             # seconds after which another window is no passing one: ours goes. Until then gamescope puts the
+                        # newer one in front
 CARDINAL, REPLACE = 6, 0
 PROPERTY_CHANGE = 1 << 22
 
@@ -48,9 +53,14 @@ for name, args, res in (
         ("XNextEvent", (C.c_void_p, C.c_void_p), C.c_int),
         ("XConnectionNumber", (C.c_void_p,), C.c_int),
         ("XCloseDisplay", (C.c_void_p,), C.c_int),
+        ("XSetErrorHandler", (C.c_void_p,), C.c_void_p),
         ("XFree", (C.c_void_p,), C.c_int)):
     f = getattr(X, name)
     f.argtypes, f.restype = args, res
+
+
+# another program's window can go while this looks at it
+IGNORE = C.CFUNCTYPE(C.c_int, C.c_void_p, C.c_void_p)(lambda dpy, error: 0)
 
 
 def uptime():
@@ -105,7 +115,7 @@ def hdr_sets_up(dpy, root):
 
 
 def hdr_settled(dpy, root, focused):
-    """Waits for Steam's word about HDR. False if there is a window to show by then."""
+    """Waits for Steam's word about HDR, or for another window that sets the TV up anyway."""
     atom = X.XInternAtom(dpy, b"GAMESCOPE_DISPLAY_HDR_ENABLED", 0)
     start = since = time.monotonic()
     last = cardinals(dpy, root, atom)
@@ -116,22 +126,22 @@ def hdr_settled(dpy, root, focused):
         end = since + SETTLED if last else start + NO_WORD
         if now >= end:
             say(f"HDR {'on' if last == [1] else 'off' if last else 'not mentioned by Steam'} at {uptime():.2f} s")
-            return True
+            break
         next_event(dpy, end - now)
-    return False
 
 
-def main():
-    dpy = X.XOpenDisplay(None)
-    if not dpy:
-        say("no X display")
-        return 1
-    root, screen = X.XDefaultRootWindow(dpy), X.XDefaultScreen(dpy)
-    focused = X.XInternAtom(dpy, b"GAMESCOPE_FOCUSED_WINDOW", 0)
-    X.XSelectInput(dpy, root, PROPERTY_CHANGE)
-    if cardinals(dpy, root, focused) or hdr_sets_up(dpy, root) and not hdr_settled(dpy, root, focused):
-        say("there is a window already, nothing to do")
-        return 0
+def is_steams_own(dpy, win):
+    """The window of Steam's interface, not the one of its updates."""
+    kind, fmt, count, rest, data = C.c_ulong(), C.c_int(), C.c_ulong(), C.c_ulong(), C.POINTER(C.c_ulong)()
+    if X.XGetWindowProperty(dpy, win, X.XInternAtom(dpy, b"WM_CLASS", 0), 0, 64, 0, 0, C.byref(kind), C.byref(fmt),
+                            C.byref(count), C.byref(rest), C.byref(data)) or not data:
+        return False
+    name = C.string_at(data, count.value) if fmt.value == 8 else b""
+    X.XFree(data)
+    return b"steamwebhelper" in name
+
+
+def black_window(dpy, root, screen):
     win = X.XCreateSimpleWindow(dpy, root, 0, 0, X.XDisplayWidth(dpy, screen), X.XDisplayHeight(dpy, screen), 0, 0, 0)
     X.XStoreName(dpy, win, b"ps5-first-picture")
     set_cardinal(dpy, win, b"STEAM_GAME", STEAM)
@@ -140,20 +150,42 @@ def main():
         set_cardinal(dpy, root, b"GAMESCOPECTRL_BASELAYER_APPID", STEAM)
     X.XMapWindow(dpy, win)
     X.XFlush(dpy)
-    say(f"window up at {uptime():.2f} s")
-    end, shown = time.monotonic() + GIVE_UP, False
+    return win
+
+
+def main():
+    dpy = X.XOpenDisplay(None)
+    if not dpy:
+        say("no X display")
+        return 1
+    X.XSetErrorHandler(IGNORE)
+    root, screen = X.XDefaultRootWindow(dpy), X.XDefaultScreen(dpy)
+    focused = X.XInternAtom(dpy, b"GAMESCOPE_FOCUSED_WINDOW", 0)
+    focusable = X.XInternAtom(dpy, b"GAMESCOPE_FOCUSABLE_WINDOWS", 0)     # three values each: window, app, process
+    X.XSelectInput(dpy, root, PROPERTY_CHANGE)
+    if not cardinals(dpy, root, focused) and hdr_sets_up(dpy, root):
+        hdr_settled(dpy, root, focused)
+    win, shown, others, since = None, False, [], 0
+    end = time.monotonic() + GIVE_UP
     while time.monotonic() < end:
-        now = cardinals(dpy, root, focused)
-        if now == [win] and not shown:
-            shown = True
-            say(f"gamescope shows it at {uptime():.2f} s")
-            time.sleep(SHOWN)
-            X.XDestroyWindow(dpy, win)
-            X.XFlush(dpy)
-        elif now and now != [win]:
+        now, focus = time.monotonic(), cardinals(dpy, root, focused)
+        there = [w for w in cardinals(dpy, root, focusable)[::3] if w != win]
+        if there != others:
+            others, since = there, now
+        if focus and focus[0] != win and is_steams_own(dpy, focus[0]):
             say(f"Steam's first picture at {uptime():.2f} s")
             break
-        next_event(dpy, end - time.monotonic())
+        if win and focus == [win] and not shown:
+            shown = True
+            say(f"gamescope shows it at {uptime():.2f} s")
+        if not others and not win:
+            win = black_window(dpy, root, screen)
+            say(f"window up at {uptime():.2f} s")
+        elif others and win and now - since >= STAYS:
+            X.XDestroyWindow(dpy, win)
+            X.XFlush(dpy)
+            win = None
+        next_event(dpy, since + STAYS - now if others and win else end - now)
     else:
         say("no window from Steam, giving up")
     X.XCloseDisplay(dpy)
