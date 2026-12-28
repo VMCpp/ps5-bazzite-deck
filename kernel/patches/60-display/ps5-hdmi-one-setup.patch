@@ -1,0 +1,170 @@
+From: VMCpp <30407192+VMCpp@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 14:47:13 +0000
+Subject: [PATCH] drm/amd/display: PS5: no repeated setups when a display appears
+
+When a display appears after the start, its picture is set up four times
+before the compositor gets to choose a mode, 2 s each on FLAVA3, and the
+picture goes black in between:
+
+  72.252  EDID
+  72.604  setup 3840x2160@60   the hotplug's own
+  74.800  setup 3840x2160@60   the re-arm
+  76.829  setup 3840x2160@60   for the audio
+  78.879  setup 3840x2160@60   for the audio, again
+  81.091  setup 3840x2160@120  gamescope
+  82.829  setup 3840x2160@120  gamescope, HDR off
+  84.077  picture up
+
+The re-arm is cancelled when the picture comes up first. Here it was
+already waiting for the modeset locks, which the hotplug's setup held.
+Look again once it has the locks.
+
+There is no audio after a hotplug until the output is set up again. Every
+setup in the first 10 s asks for that, also one that comes from the
+re-arm, and the work that waited for the locks ran twice. Only the first
+setup after a hotplug needs it, and only if nothing else has set the
+output up again by then. A switch of VRR still always gets its setup.
+
+What stays is the hotplug's setup and the compositor's own. Without a
+compositor that sets a mode it is the hotplug's and the one for the audio.
+
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c
+index 5ff7bfd83..f22591102 100644
+--- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c
+@@ -5784,10 +5784,13 @@ static void dm_ps5_frl_fallback_kick(void)
+ static void dm_ps5_vrr_fallback_kick(void)
+ {
+ 	struct drm_device *dev = READ_ONCE(ps5_frl_fallback_dev);
++	struct amdgpu_display_manager *dm;
+ 
+-	if (dev)
+-		mod_delayed_work(system_dfl_wq, &drm_to_adev(dev)->dm.ps5_hdmi_resetup_work,
+-				 msecs_to_jiffies(100));
++	if (!dev)
++		return;
++	dm = &drm_to_adev(dev)->dm;
++	WRITE_ONCE(dm->ps5_hdmi_resetup_vrr, true);
++	mod_delayed_work(system_dfl_wq, &dm->ps5_hdmi_resetup_work, msecs_to_jiffies(100));
+ }
+ 
+ static int dm_ps5_commit_mode(struct drm_connector *connector, const struct drm_display_mode *mode)
+@@ -5983,9 +5986,12 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
+ 					dm_ps5_set_hdr_config(new_con_state);
+ 				}
+ 
+-				/* No audio after a hotplug until it's set up again. */
++				/*
++				 * No audio after a hotplug until it's set up again: by the
++				 * compositor or the re-arm, or by this work if they don't.
++				 */
+ 				if (time_before(jiffies, dm->ps5_hdmi_resetup_until) &&
+-				    !dm->ps5_hdmi_resetup)
++				    !dm->ps5_hdmi_setups++ && !dm->ps5_hdmi_resetup)
+ 					mod_delayed_work(system_dfl_wq, &dm->ps5_hdmi_resetup_work,
+ 							 msecs_to_jiffies(PS5_HDMI_RESETUP_DELAY_MS));
+ 			}
+@@ -6204,10 +6210,13 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
+ 		    ps5_dm_is_hdmi_bridge(dm_new_crtc_state->stream->dm_stream_context)) {
+ 			bool want = dm_new_crtc_state->freesync_config.state == VRR_STATE_ACTIVE_VARIABLE;
+ 
+-			if (want != ps5_hdmi_get_vrr_mode() && !dm->ps5_hdmi_resetup &&
+-			    queue_delayed_work(system_dfl_wq, &dm->ps5_hdmi_resetup_work,
+-					       msecs_to_jiffies(100)))
+-				drm_info(dev, "PS5 VRR: switched %s\n", want ? "on" : "off");
++			if (want != ps5_hdmi_get_vrr_mode() && !dm->ps5_hdmi_resetup) {
++				WRITE_ONCE(dm->ps5_hdmi_resetup_vrr, true);
++				if (queue_delayed_work(system_dfl_wq, &dm->ps5_hdmi_resetup_work,
++						       msecs_to_jiffies(100)))
++					drm_info(dev, "PS5 VRR: switched %s\n",
++						 want ? "on" : "off");
++			}
+ 		}
+ #endif
+ 	}
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.h b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.h
+index 798a5f720..5d1bfe031 100644
+--- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.h
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.h
+@@ -768,6 +768,8 @@ struct amdgpu_display_manager {
+ 	struct delayed_work ps5_hdmi_resetup_work;
+ 	unsigned long ps5_hdmi_resetup_until;
+ 	bool ps5_hdmi_resetup;
++	bool ps5_hdmi_resetup_vrr;	/* asked for by VRR, not only by the audio */
++	unsigned int ps5_hdmi_setups;	/* since the last hotplug, up to ps5_hdmi_resetup_until */
+ 	/* amdgpu_dm.c: a pipe a modeset left underflowing is switched off and on (ps5_underflow_recovery) */
+ 	struct delayed_work ps5_underflow_work;
+ 	u32 ps5_underflow_pending;	/* drm_crtc_mask()s that underflowed at the last check */
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c
+index 3c495e9eb..728c74955 100644
+--- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c
+@@ -3867,6 +3867,9 @@ void dm_ps5_hdmi_resetup_work_func(struct work_struct *work)
+ 	struct amdgpu_crtc *acrtc;
+ 
+ 	drm_modeset_lock_all(dev);
++	/* Asked for only by the audio after a hotplug, and done while this waited for the locks. */
++	if (!xchg(&dm->ps5_hdmi_resetup_vrr, false) && dm->ps5_hdmi_setups > 1)
++		goto unlock;
+ 	dm->ps5_hdmi_resetup = true;
+ 
+ 	drm_connector_list_iter_begin(dev, &iter);
+@@ -3888,6 +3891,7 @@ void dm_ps5_hdmi_resetup_work_func(struct work_struct *work)
+ 	drm_connector_list_iter_end(&iter);
+ 
+ 	dm->ps5_hdmi_resetup = false;
++unlock:
+ 	drm_modeset_unlock_all(dev);
+ }
+ #endif
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_irq.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_irq.c
+index 77b72e8ff..48cdce1fd 100644
+--- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_irq.c
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_irq.c
+@@ -1518,6 +1518,7 @@ void dm_ps5_hotplug_work_func(struct work_struct *work)
+ 	struct drm_connector *connector;
+ 	unsigned int failures;
+ 
++	dm->ps5_hdmi_setups = 0;
+ 	dm->ps5_hdmi_resetup_until = jiffies + msecs_to_jiffies(PS5_HDMI_RESETUP_WINDOW_MS);
+ 
+ 	drm_connector_list_iter_begin(dev, &iter);
+diff --git a/drivers/ps5/hdmi.c b/drivers/ps5/hdmi.c
+index c4b5cbd1b..512ec571a 100755
+--- a/drivers/ps5/hdmi.c
++++ b/drivers/ps5/hdmi.c
+@@ -3309,6 +3309,7 @@ void drm_master_internal_release(struct drm_device *dev);
+ static DEFINE_MUTEX(rearm_dev_lock);
+ static struct drm_device *rearm_dev;
+ static ktime_t rearm_announce, rearm_replugged, rearm_hist[16];
++static ktime_t picture_up;	/* the last event 0x03: the output runs */
+ static unsigned int rearm_count;
+ static void rearm_work_fn(struct work_struct *work);
+ static DECLARE_DELAYED_WORK(rearm_work, rearm_work_fn);
+@@ -3376,6 +3377,11 @@ static int rearm_output(struct drm_device *dev)
+ 	}
+ 
+ 	DRM_MODESET_LOCK_ALL_BEGIN(dev, ctx, 0, ret);
++	/* A hotplug's own setup holds the locks for up to 2 s, and the picture is up after it. */
++	if (ktime_after(READ_ONCE(picture_up), READ_ONCE(rearm_announce))) {
++		pr_info("re-arm: the picture came up meanwhile, skipped\n");
++		goto out;
++	}
+ 	crtc = NULL;
+ 	drm_connector_list_iter_begin(dev, &it);
+ 	drm_for_each_connector_iter(conn, &it) {
+@@ -3678,10 +3684,12 @@ static void ps5_hdmi_notify(void *priv, struct icc_msg *msg)
+ 		} else if (msg->data[1] == 0x03 ||
+ 			   (msg->data[1] == 0x04 && hdmi_ic_type == HDMI_IC_TYPE_FLAVA3)) {
+ 			/* VERDE 0x03: link up. FLAVA3 0x04: HDCP gave up, the picture is there once unmuted. Nothing to re-arm */
+-			if (msg->data[1] == 0x03)
++			if (msg->data[1] == 0x03) {
+ 				atomic_inc(&verde_link_events);	/* verde_frl_check_fn() */
+-			else
++				WRITE_ONCE(picture_up, ktime_get());
++			} else {
+ 				flava3_hdcp_failed();
++			}
+ 			if (cancel_delayed_work(&rearm_work))
+ 				pr_info("picture up (0x%02x), re-arm cancelled\n", msg->data[1]);
+ 		}
