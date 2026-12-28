@@ -1,0 +1,234 @@
+From: VMCpp <30407192+VMCpp@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:49:22 +0000
+Subject: [PATCH] PS5: cpufreq, gpufreq, mp1: the governors' limits can be changed for a test
+
+Whether a game that needs half of the GPU is better off in HOST, how busy the
+GPU may be there, and whether the GPU gains from a slower CPU in BOOST can only
+be measured on a console, and every value took a new kernel.
+
+Make them module parameters that apply at once. The defaults are the values
+used so far.
+
+diff --git a/Documentation/ABI/testing/sysfs-module-ps5 b/Documentation/ABI/testing/sysfs-module-ps5
+index cd183ba7b..6bdb3306a 100644
+--- a/Documentation/ABI/testing/sysfs-module-ps5
++++ b/Documentation/ABI/testing/sysfs-module-ps5
+@@ -67,6 +67,17 @@ Description:
+ 		  See sysfs-driver-ps5-fan.
+ 		ps5_gpufreq.temp_limit (0644)
+ 		  GPU thermal regulation target, 50-95 °C (default 85).
++		ps5_gpufreq.up_pct, ps5_gpufreq.down_pct (0644)
++		  HOST: how busy the GPU may be before its clock goes to the
++		  top, and how far below that it goes down, in percent
++		  (default 70 and 15). For tests.
++		ps5_cpufreq.boost_gpu_mhz (0644)
++		  The oberon governor enters BOOST from this much GPU work,
++		  in MHz of its full use, and may leave it 100 MHz below
++		  (default 1100). For tests.
++		ps5_cpufreq.start_ms (0644)
++		  Every load gets BOOST for this long after the start
++		  (default 15000, 0 off).
+ 		ps5_cec.one_touch_play
+ 		  N stops turning the TV on and to the console at boot.
+ 		spcie.wake_beep, spcie.sleep_led (0644)
+@@ -94,6 +105,9 @@ Description:
+ 		mp1.mbox_budget (0644)
+ 		  MP1 clock transactions a second before discretionary CPU
+ 		  clock requests wait (default 200; 0 no limit).
++		mp1.oberon_boost_cpu_max_mhz (0644)
++		  Highest CPU clock in BOOST, 3200 to 3500 (default 3500).
++		  For tests.
+ 		mp1.oberon_mbox_stats
+ 		  Y adds mailbox statistics in debugfs.
+ 		mp1.ps5_bapm_set
+diff --git a/drivers/cpufreq/ps5-cpufreq.c b/drivers/cpufreq/ps5-cpufreq.c
+index 0ad4bebb0..bac8739b7 100644
+--- a/drivers/cpufreq/ps5-cpufreq.c
++++ b/drivers/cpufreq/ps5-cpufreq.c
+@@ -58,7 +58,7 @@ struct demand_demand {
+ 	unsigned int work;	/* the GPU's busy time x clock, in MHz */
+ 	unsigned int valid_cpus, online_cpus;
+ 	bool valid;
+-	bool starting;		/* the first DEMAND_START_MS of this system */
++	bool starting;		/* the first start_ms of this system */
+ };
+ 
+ struct demand_policy {
+@@ -67,7 +67,7 @@ struct demand_policy {
+ 	bool running, last_valid;
+ 	u64 last_ms, high_ms, low_ms, down_ms, carried_ms, retry_after, invalid_since;
+ 	u64 busy_ms;
+-	u64 gpu_heavy;		/* last sample above DEMAND_GPU_LIGHT_MHZ */
++	u64 gpu_heavy;		/* last sample that keeps BOOST, see boost_gpu_mhz */
+ 	unsigned int light_khz;
+ 	struct demand_cpu_sample sample[];
+ };
+@@ -175,8 +175,10 @@ static unsigned int demand_light_khz(struct demand_demand d, unsigned int khz)
+  * Go by the GPU's work, busy time x clock: in HOST its own governor keeps it about 60%
+  * busy at every load. Each pair of limits has a gap, so the clocks settle.
+  */
+-#define DEMAND_GPU_BOOST_MHZ	1100	/* enters BOOST */
+-#define DEMAND_GPU_LIGHT_MHZ	1000	/* may leave it, */
++static unsigned int boost_gpu_mhz = 1100;	/* enters BOOST */
++module_param(boost_gpu_mhz, uint, 0644);
++MODULE_PARM_DESC(boost_gpu_mhz, "GPU work in MHz of its full use that enters BOOST (default 1100, 100 less may leave it); 3000: not for the GPU's sake");
++#define DEMAND_GPU_GAP_MHZ	100	/* this much less may leave it, */
+ #define DEMAND_GPU_LIGHT_MS	2000	/* this long after the last sample with more */
+ #define DEMAND_GPU_WORKS_MHZ	100	/* with a busy thread: enters BOOST, */
+ #define DEMAND_BUSY_MS		400	/* after this long if the GPU load is light */
+@@ -189,7 +191,9 @@ static unsigned int demand_light_khz(struct demand_demand d, unsigned int khz)
+  * few seconds of a faster GPU don't make the console warm: every load gets BOOST, and
+  * keeps it through short pauses.
+  */
+-#define DEMAND_START_MS		15000
++static unsigned int start_ms = 15000;
++module_param(start_ms, uint, 0644);
++MODULE_PARM_DESC(start_ms, "Every load gets BOOST for this long after the start, in ms (default 15000, 0 off)");
+ #define DEMAND_START_SUM_PCT	25	/* all CPUs added up, 100 is one busy CPU */
+ #define DEMAND_START_PAUSE_PCT	10	/* the same work in BOOST is a smaller share */
+ #define DEMAND_START_PAUSE_MS	1000
+@@ -199,6 +203,7 @@ static unsigned int demand_choose(struct demand_policy *g, struct demand_demand
+ 			       struct ps5_demand_snapshot s, u64 now, bool allow)
+ {
+ 	u64 dt = g->last_ms && now > g->last_ms ? now - g->last_ms : 0;
++	unsigned int gpu_boost = max(READ_ONCE(boost_gpu_mhz), 2 * DEMAND_GPU_GAP_MHZ);
+ 	unsigned int light = DEMAND_IDLE_KHZ;
+ 	bool high, low, carried, gpu_light, stay, valid = d.valid && s.valid;
+ 	bool previous_valid = g->last_valid;
+@@ -242,7 +247,7 @@ static unsigned int demand_choose(struct demand_policy *g, struct demand_demand
+ 	if (d.valid) {
+ 		unsigned int mhz = g->policy->cur / 1000;
+ 
+-		if (d.work >= DEMAND_GPU_LIGHT_MHZ)
++		if (d.work >= gpu_boost - DEMAND_GPU_GAP_MHZ)
+ 			g->gpu_heavy = now;
+ 		/* a load that comes and goes keeps BOOST: each return would stutter */
+ 		gpu_light = !g->gpu_heavy || now - g->gpu_heavy >= DEMAND_GPU_LIGHT_MS;
+@@ -251,7 +256,7 @@ static unsigned int demand_choose(struct demand_policy *g, struct demand_demand
+ 		else
+ 			g->busy_ms = 0;
+ 		high = (d.starting && d.sum >= DEMAND_START_SUM_PCT) ||
+-		       d.mean >= DEMAND_BOOST_MEAN_PCT || d.work >= DEMAND_GPU_BOOST_MHZ ||
++		       d.mean >= DEMAND_BOOST_MEAN_PCT || d.work >= gpu_boost ||
+ 		       (g->busy_ms && (!gpu_light || g->busy_ms >= DEMAND_BUSY_MS));
+ 		low = d.starting ? d.sum < DEMAND_START_PAUSE_PCT :
+ 				   d.peak < 35 && d.mean < 15 && gpu_light;
+@@ -339,7 +344,7 @@ static void demand_work(struct work_struct *work)
+ 	allow = cpufreq_boost_enabled() && p->boost_enabled &&
+ 		p->max >= 3500000 && p->min <= 3200000;
+ 	now = div_u64(ktime_get_ns(), NSEC_PER_MSEC);
+-	d.starting = now < DEMAND_START_MS;
++	d.starting = now < READ_ONCE(start_ms);
+ 	if (!s.boost && p->cur > 3200000) {
+ 		/* A thermal callback may have revoked ownership since the last
+ 		 * cpufreq transition. Reconcile the nominal policy before retry. */
+diff --git a/drivers/ps5/gpufreq.c b/drivers/ps5/gpufreq.c
+index aa3b0e2c1..7028dd3a2 100644
+--- a/drivers/ps5/gpufreq.c
++++ b/drivers/ps5/gpufreq.c
+@@ -82,6 +82,10 @@ static struct devfreq_simple_ondemand_data ps5_gpufreq_ondemand = {
+ 	.upthreshold = 70,
+ 	.downdifferential = 15,
+ };
++module_param_named(up_pct, ps5_gpufreq_ondemand.upthreshold, uint, 0644);
++MODULE_PARM_DESC(up_pct, "HOST: how busy the GPU may be before its clock goes to the top, in % (default 70)");
++module_param_named(down_pct, ps5_gpufreq_ondemand.downdifferential, uint, 0644);
++MODULE_PARM_DESC(down_pct, "HOST: how far below up_pct before its clock goes down, in % (default 15)");
+ 
+ /* SoC die temperature (Tctl), as k10temp reads it. */
+ int ps5_soc_temp(int *millidegrees)
+diff --git a/drivers/ps5/mp1/clock.c b/drivers/ps5/mp1/clock.c
+index aeb8439ea..9a541f850 100644
+--- a/drivers/ps5/mp1/clock.c
++++ b/drivers/ps5/mp1/clock.c
+@@ -81,6 +81,19 @@ static const struct kernel_param_ops power_max_ops = {
+ };
+ module_param_cb(oberon_graphics_max_mw, &power_max_ops, &oberon_graphics_max_mw, 0644);
+ MODULE_PARM_DESC(oberon_graphics_max_mw, "Requested graphics allowance in mW (60000 to hardware-qualified limit, stock default 173000)");
++
++/*
++ * BOOST's CPU clock, for tests: does the GPU get what the CPU then doesn't use? At
++ * 3200 both ends of Sony's CPU range are the same, as in the presets with a fixed one.
++ */
++static unsigned int oberon_boost_cpu_max_mhz = CPU_MHZ_MAX;
++static int boost_cpu_max_set(const char *val, const struct kernel_param *kp);
++static const struct kernel_param_ops boost_cpu_max_ops = {
++	.set = boost_cpu_max_set, .get = param_get_uint,
++};
++module_param_cb(oberon_boost_cpu_max_mhz, &boost_cpu_max_ops, &oberon_boost_cpu_max_mhz, 0644);
++MODULE_PARM_DESC(oberon_boost_cpu_max_mhz, "Highest CPU clock in BOOST in MHz, for tests (3200-3500, default 3500)");
++
+ static u32 active_graphics_allowance_mw = GFX_ALLOWANCE_STOCK_MW;
+ static unsigned int power_updates;
+ static int power_last_error;
+@@ -163,14 +176,15 @@ bool mp1_power_tuning(void)
+ /*
+  * Universal Mode words for Sony's Default preset (F-102) from the Oberon C0
+  * table, first half: CPU 3200-3500 MHz at 18,893 mW, GPU 2000-2230 MHz, and
+- * gpu_mw as the GPU budget (173,000 mW stock).
++ * gpu_mw as the GPU budget (173,000 mW stock). oberon_boost_cpu_max_mhz lowers
++ * the CPU's upper end.
+  */
+ static void umode_default_params(u32 params[5], u32 gpu_mw)
+ {
+ 	params[0] = 0;
+ 	params[1] = MP1_UMODE_56_BIT18 | MP1_UMODE_C0_CPU_MW_SET1;
+ 	params[2] = (GPU_MHZ_MIN << 16) | CPU_MHZ_MIN;
+-	params[3] = (GPU_MHZ_MAX << 16) | CPU_MHZ_MAX;
++	params[3] = (GPU_MHZ_MAX << 16) | READ_ONCE(oberon_boost_cpu_max_mhz);
+ 	params[4] = (MP1_UMODE_C0_59_SET1 & ~MP1_UMODE_59_GPU_BUDGET) | gpu_mw;
+ }
+ static int mp1_universal_mode_request_locked(u32 *params)
+@@ -343,7 +357,7 @@ int mp1_clock_query_gfx_locked(u32 *mhz)
+ }
+ 
+ /* Firmware allowance is not measured rail power. Serialize checked updates. */
+-static int power_apply_locked(u32 budget)
++static int power_apply_locked(u32 budget, bool again)
+ {
+ 	unsigned long lease = clock_gpu_ready_until;
+ 	u32 params[5];
+@@ -354,7 +368,7 @@ static int power_apply_locked(u32 budget)
+ 	    clock_owner != CLOCK_OWNER_BOOST || clock_faulted || clock_suspended ||
+ 	    !clock_gpu_admissible_locked())
+ 		return -EAGAIN;
+-	if (budget == active_graphics_allowance_mw)
++	if (budget == active_graphics_allowance_mw && !again)
+ 		return 0;
+ 	umode_default_params(params, budget);
+ 	ret = clock_exit_locked();
+@@ -399,7 +413,7 @@ static int power_max_set(const char *val, const struct kernel_param *kp)
+ 	if (clock_suspended || clock_owner == CLOCK_OWNER_UNKNOWN)
+ 		return -EAGAIN;
+ 	if (clock_owner == CLOCK_OWNER_BOOST && requested != active_graphics_allowance_mw) {
+-		ret = power_apply_locked(requested);
++		ret = power_apply_locked(requested, false);
+ 		if (ret)
+ 			return ret;
+ 	}
+@@ -407,6 +421,25 @@ static int power_max_set(const char *val, const struct kernel_param *kp)
+ 	return 0;
+ }
+ 
++/* At once if BOOST runs, else with the next entry. */
++static int boost_cpu_max_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned int before;
++	int ret;
++
++	if (system_state < SYSTEM_RUNNING)
++		return param_set_uint_minmax(val, kp, CPU_MHZ_MIN, CPU_MHZ_MAX);
++	guard(mutex)(&mp1_state_mutex);
++	before = oberon_boost_cpu_max_mhz;
++	ret = param_set_uint_minmax(val, kp, CPU_MHZ_MIN, CPU_MHZ_MAX);
++	if (ret || oberon_boost_cpu_max_mhz == before || clock_owner != CLOCK_OWNER_BOOST)
++		return ret;
++	ret = power_apply_locked(active_graphics_allowance_mw, true);
++	if (ret)
++		oberon_boost_cpu_max_mhz = before;
++	return ret;
++}
++
+ /* Keep the native Default parameters except the qualified requested
+  * allowance. GPU eligibility still requires a live HOST admission lease. */
+ int ps5_mp1_clock_set_cpu(unsigned int pstate)
