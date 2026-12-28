@@ -1,0 +1,28 @@
+IW620: the first search for networks takes up to 1 s less
+
+Applies to nxp-imx/mwifiex lf-6.18.2_1.0.0 with ps5-linux-mwifiex's patches (build.sh adds it after theirs).
+
+NetworkManager joins a network once the first search after a start is through, which takes 4.4 s for 40 channels on a PS5
+Slim. Until the first connection the driver stays 80 ms on every channel, also where it may ask for networks itself. An
+access point answers such a question within a few ms: Linux's own Wi-Fi code waits 30 ms for it (IEEE80211_CHANNEL_TIME),
+and this driver 40 ms as soon as it is connected.
+
+The first search now uses those 40 ms too. Channels where the driver may only listen keep their 80 ms, since access points
+send their beacons every 102 ms.
+
+Not run on a console.
+---
+--- a/mlinux/moal_main.h
++++ b/mlinux/moal_main.h
+@@ -1062,9 +1062,9 @@
+ /** passive scan time */
+ #define INIT_PASSIVE_SCAN_CHAN_TIME 80
+ /** active scan time */
+-#define INIT_ACTIVE_SCAN_CHAN_TIME 80
++#define INIT_ACTIVE_SCAN_CHAN_TIME 40
+ /** specific scan time */
+-#define INIT_SPECIFIC_SCAN_CHAN_TIME 80
++#define INIT_SPECIFIC_SCAN_CHAN_TIME 40
+ /** specific scan time after connected */
+ #define MIN_SPECIFIC_SCAN_CHAN_TIME 40
+ 
