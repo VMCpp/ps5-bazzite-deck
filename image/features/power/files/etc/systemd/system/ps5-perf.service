@@ -1,7 +1,11 @@
 [Unit]
 Description=PS5: Initial power policy (ps5-perf)
+# as soon as the drives are there: the rest of the start runs with these clocks. ps5-perf itself waits for the GPU driver
+DefaultDependencies=no
 Wants=sys-kernel-debug.mount
-After=systemd-modules-load.service sys-kernel-debug.mount
+After=systemd-modules-load.service sys-kernel-debug.mount local-fs.target
+Conflicts=shutdown.target
+Before=shutdown.target
 
 [Service]
 Type=oneshot

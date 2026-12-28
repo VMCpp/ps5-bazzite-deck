@@ -227,7 +227,7 @@ class Governor(unittest.TestCase):
         with patch.object(settings,'supported',return_value=False),patch.object(settings,'state',return_value={'owner':'host','faulted':'0','suspended':'0'}),patch.object(settings.time,'sleep') as sleep:
             with self.assertRaisesRegex(RuntimeError,'not ready'):
                 settings.wait_ready()
-            self.assertEqual(sleep.call_count,30)
+            self.assertAlmostEqual(sum(c.args[0] for c in sleep.call_args_list),30)
 
     def test_power_limit_from_kernel(self):
         with patch.object(settings,'read',return_value='173000'):

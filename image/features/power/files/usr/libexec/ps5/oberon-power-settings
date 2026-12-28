@@ -487,13 +487,14 @@ def save():
 
 
 def wait_ready():
-    for _ in range(30):
+    # For 30 s. The GPU driver brings the interface, in the middle of a start that is faster with the right clocks.
+    for _ in range(600):
         s = state()
         if s.get('faulted') == '1':
             raise RuntimeError('Oberon policy faulted; boot selection withheld. Inspect status.')
         if supported() and healthy(s) and read(GPU / 'available_governors') and read(POL / 'scaling_available_governors'):
             break
-        time.sleep(1)
+        time.sleep(0.05)
     else:
         raise RuntimeError('Power interface not ready or clock_policy inaccessible; no policy change made. Check the ps5-perf service journal and debugfs access.')
 
