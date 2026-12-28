@@ -184,6 +184,13 @@ O=/usr/libexec/ogc/os-update
 # Mode (dirtymisfit). spinner is the same animation with Bazzite's logo, without the firmware picture.
 if command -v plymouth-set-default-theme >/dev/null; then plymouth-set-default-theme spinner; else echo "::warning::no plymouth-set-default-theme: the boot splash stays black"; fi
 
+# The login waits for the network and for network drives, because a home folder could be there. Here it never is, and
+# Game Mode starts with the login. A drop-in can't take an After= away. ps5-sessions-end.service keeps the other half:
+# when shutting down, the sessions end before the network does
+U=/usr/lib/systemd/system/systemd-user-sessions.service
+sed -Ei '/^After=/s/(remote-fs|network)\.target ?//g' "$U"
+! grep -Eq '^After=.*(remote-fs|network)\.target' "$U" || { echo "$U still waits for the network"; exit 1; }
+
 # --- initramfs last, as Bazzite's build-initramfs.sh
 mkdir -p /var/roothome   # /root links here; dracut fails without it
 cp /usr/lib/os-release /tmp/os-release

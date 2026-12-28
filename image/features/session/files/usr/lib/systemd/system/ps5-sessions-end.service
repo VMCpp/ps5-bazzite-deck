@@ -1,0 +1,17 @@
+[Unit]
+Description=Keeps the network until all sessions have ended (when shutting down)
+# systemd-user-sessions.service does this on other systems, but there the login waits for the network too
+# (build_files/build.sh takes that out). Without it an SSH connection hangs after a restart, and Steam loses the
+# network while it closes
+After=network.target remote-fs.target
+RefuseManualStop=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=/usr/bin/sh -c 'while grep -qs "populated 1" /sys/fs/cgroup/user.slice/cgroup.events; do sleep 0.05; done'
+TimeoutStopSec=130
+
+[Install]
+WantedBy=multi-user.target
