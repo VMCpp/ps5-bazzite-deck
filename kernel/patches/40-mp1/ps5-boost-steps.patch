@@ -1,0 +1,688 @@
+From: VMCpp <30407192+VMCpp@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 22:31:43 +0000
+Subject: [PATCH] PS5: cpufreq, mp1: BOOST only as fast as the load needs
+
+Universal Mode runs the GPU at the upper end of its window whatever there is
+to do, up to 2230 MHz. A game that has reached its frame rate does the work
+of each frame fast and at a high voltage, and then waits. In Endfield on a
+Slim the GPU rail took 84.6 W at 1981 MHz, 68.3 W at 1828 and 53.6 W at 1648:
+27% less for the same work at the last one than at the first.
+
+GameOS has presets for this: 2000 MHz (Mostly Fixed), 1800 (Fixed) and 1600
+(Low Energy), with the CPU at 3100. Take the slowest of them that does the
+work of the last two seconds in 80% of the time. A GPU that is busy 90% of
+the time, or a busy CPU thread, gets the full clock with the next sample. A
+load that keeps coming back to it has to wait longer for the next step down,
+so an uneven game stays with the full clock.
+
+A change leaves Universal Mode and enters it again, about 1.2 ms. If the
+firmware refuses a window, BOOST has the full one until the next start.
+ps5_cpufreq.boost_steps=0 turns the steps off.
+
+Played through the recording of five minutes of Endfield and lighter
+versions of it: 5% less GPU power at its own load, 12% at 80% of it, 34% at
+70% and 43% at 60%, from the rail power measured at each clock. Not measured
+on the console yet.
+
+diff --git a/Documentation/ABI/testing/sysfs-module-ps5 b/Documentation/ABI/testing/sysfs-module-ps5
+index 6bdb3306a..c34b6b6a6 100644
+--- a/Documentation/ABI/testing/sysfs-module-ps5
++++ b/Documentation/ABI/testing/sysfs-module-ps5
+@@ -75,6 +75,13 @@ Description:
+ 		  The oberon governor enters BOOST from this much GPU work,
+ 		  in MHz of its full use, and may leave it 100 MHz below
+ 		  (default 1100). For tests.
++		ps5_cpufreq.boost_steps (0644)
++		  In BOOST only as much clock as the load needs: the slowest
++		  of Sony's presets that does the work of the last seconds in
++		  80% of the time (default Y; N always the full clock).
++		ps5_cpufreq.gpu_steps (0644)
++		  The three GPU clocks below BOOST's highest for that, 1600
++		  or more, in MHz (default 1600,1800,2000).
+ 		ps5_cpufreq.start_ms (0644)
+ 		  Every load gets BOOST for this long after the start
+ 		  (default 15000, 0 off).
+@@ -108,6 +115,11 @@ Description:
+ 		mp1.oberon_boost_cpu_max_mhz (0644)
+ 		  Highest CPU clock in BOOST, 3200 to 3500 (default 3500).
+ 		  For tests.
++		mp1.boost_gpu_top_mhz, mp1.boost_cpu_top_mhz (0444)
++		  Upper ends of the clocks in BOOST, as the governor chose
++		  them.
++		mp1.boost_window_changes (0444)
++		  How often they changed while BOOST ran.
+ 		mp1.oberon_mbox_stats
+ 		  Y adds mailbox statistics in debugfs.
+ 		mp1.ps5_bapm_set
+diff --git a/drivers/cpufreq/ps5-cpufreq.c b/drivers/cpufreq/ps5-cpufreq.c
+index bac8739b7..5d4ff30b0 100644
+--- a/drivers/cpufreq/ps5-cpufreq.c
++++ b/drivers/cpufreq/ps5-cpufreq.c
+@@ -61,6 +61,13 @@ struct demand_demand {
+ 	bool starting;		/* the first start_ms of this system */
+ };
+ 
++#define DEMAND_GPU_STEPS 3
++
++struct demand_steps {
++	u64 up, down;		/* the last ones, in ms */
++	unsigned int wait;	/* this long a load has to fit a slower clock */
++};
++
+ struct demand_policy {
+ 	struct delayed_work work;
+ 	struct cpufreq_policy *policy;
+@@ -69,6 +76,9 @@ struct demand_policy {
+ 	u64 busy_ms;
+ 	u64 gpu_heavy;		/* last sample that keeps BOOST, see boost_gpu_mhz */
+ 	unsigned int light_khz;
++	unsigned int gpu_top, cpu_top;	/* BOOST's upper ends, in MHz */
++	u64 gpu_unfit[DEMAND_GPU_STEPS], cpu_unfit;	/* last sample too much for each */
++	struct demand_steps gpu_steps, cpu_steps;
+ 	struct demand_cpu_sample sample[];
+ };
+ 
+@@ -245,7 +255,7 @@ static unsigned int demand_choose(struct demand_policy *g, struct demand_demand
+ 	if (s.boost && allow && s.ready && !valid)
+ 		return 3500000; /* tolerate a short missing sample */
+ 	if (d.valid) {
+-		unsigned int mhz = g->policy->cur / 1000;
++		unsigned int mhz = s.boost ? g->cpu_top : g->policy->cur / 1000;
+ 
+ 		if (d.work >= gpu_boost - DEMAND_GPU_GAP_MHZ)
+ 			g->gpu_heavy = now;
+@@ -281,7 +291,7 @@ static unsigned int demand_choose(struct demand_policy *g, struct demand_demand
+ 			 */
+ 			g->high_ms = 0;
+ 			g->down_ms = 0;
+-			g->light_khz = demand_light_khz(d, g->policy->cur);
++			g->light_khz = demand_light_khz(d, mhz * 1000);
+ 			return g->light_khz;
+ 		}
+ 		if (valid && high && allow && s.ready && now >= g->retry_after)
+@@ -308,6 +318,125 @@ static unsigned int demand_choose(struct demand_policy *g, struct demand_demand
+ 	return g->light_khz;
+ }
+ 
++/*
++ * BOOST runs the GPU at its upper end whatever there is to do. A game that has reached
++ * its frame rate then waits for the next frame at up to 2230 MHz, and the same work takes
++ * a quarter less power at 1650 than at 1980. So BOOST gets the slowest of Sony's presets
++ * that does the work of the last 2 s in 80% of the time: at 60 Hz, 3 ms of each frame are
++ * left. A GPU that is busy 90% of the time may be what the frame waits for: full clock at
++ * once. The same for the CPU, where the busiest thread counts.
++ *
++ * A load that needs the full clock again soon after a step down waits twice as long for
++ * the next one, up to half a minute, until it stays with a slower clock for a minute: an
++ * uneven game keeps the full clock. Every change leaves BOOST and enters it again, so
++ * they have to be rare anyway.
++ */
++static bool boost_steps = true;
++module_param(boost_steps, bool, 0644);
++MODULE_PARM_DESC(boost_steps, "In BOOST only as much clock as the load needs (default Y)");
++static unsigned int gpu_steps[DEMAND_GPU_STEPS] = {
++	MP1_UMODE_LOW_ENERGY_GPU_MHZ, MP1_UMODE_FIXED_GPU_MHZ, MP1_UMODE_MOSTLY_FIXED_GPU_MHZ,
++};
++module_param_array(gpu_steps, uint, NULL, 0644);
++MODULE_PARM_DESC(gpu_steps, "The GPU clocks below BOOST's highest, in MHz (default Sony's: 1600,1800,2000)");
++#define DEMAND_STEP_FIT_PCT	80
++#define DEMAND_STEP_FULL_PCT	90
++#define DEMAND_STEP_CPU_FIT_PCT	65
++#define DEMAND_STEP_CPU_FULL_PCT 80
++#define DEMAND_STEP_CPU_MEAN_PCT 40
++#define DEMAND_STEP_MS		2000
++#define DEMAND_STEP_MAX_MS	32000
++#define DEMAND_STEP_SOON_MS	10000
++#define DEMAND_STEP_CALM_MS	60000
++
++static void demand_step_reset(struct demand_policy *g, u64 now)
++{
++	unsigned int i;
++
++	for (i = 0; i < DEMAND_GPU_STEPS; i++)
++		g->gpu_unfit[i] = now;
++	g->cpu_unfit = now;
++	g->gpu_top = PS5_GPU_MHZ_CEIL;
++	g->cpu_top = PS5_CPU_MHZ_CEIL;
++	g->gpu_steps = (struct demand_steps) { .wait = DEMAND_STEP_MS };
++	g->cpu_steps = g->gpu_steps;
++}
++
++/* From one clock to another: how long will the next slower one have to wait? */
++static void demand_step_note(struct demand_steps *s, unsigned int from, unsigned int to, u64 now)
++{
++	if (to > from) {
++		if (now - s->down < DEMAND_STEP_SOON_MS)
++			s->wait = min(2 * s->wait, DEMAND_STEP_MAX_MS);
++		s->up = now;
++	} else if (to < from) {
++		s->down = now;
++	} else if (s->down > s->up && now - s->down >= DEMAND_STEP_CALM_MS) {
++		s->wait = DEMAND_STEP_MS;
++	}
++}
++
++/* Returns whether BOOST's upper ends change. */
++static bool demand_step(struct demand_policy *g, struct demand_demand d,
++			struct ps5_demand_snapshot s, u64 now)
++{
++	unsigned int i, gpu = PS5_GPU_MHZ_CEIL, cpu = PS5_CPU_MHZ_CEIL;
++	unsigned int old_gpu = g->gpu_top, old_cpu = g->cpu_top;
++	bool gpu_full = d.gpu >= DEMAND_STEP_FULL_PCT;
++	bool cpu_full = d.peak >= DEMAND_STEP_CPU_FULL_PCT || d.mean >= DEMAND_STEP_CPU_MEAN_PCT;
++
++	if (!READ_ONCE(boost_steps) || !s.boost || d.starting) {
++		demand_step_reset(g, now);
++		return g->gpu_top != old_gpu || g->cpu_top != old_cpu;
++	}
++	/* an incomplete sample says nothing about the load */
++	if (!d.valid || !s.valid)
++		return false;
++
++	for (i = 0; i < DEMAND_GPU_STEPS; i++) {
++		unsigned int mhz = clamp(READ_ONCE(gpu_steps[i]), MP1_UMODE_LOW_ENERGY_GPU_MHZ,
++					 PS5_GPU_MHZ_CEIL);
++
++		if (gpu_full || d.work * 100 > mhz * DEMAND_STEP_FIT_PCT)
++			g->gpu_unfit[i] = now;
++		else if (now - g->gpu_unfit[i] >= g->gpu_steps.wait)
++			gpu = min(gpu, mhz);
++	}
++	if (cpu_full || d.peak * old_cpu > MP1_UMODE_FIXED_CPU_MHZ * DEMAND_STEP_CPU_FIT_PCT)
++		g->cpu_unfit = now;
++	else if (now - g->cpu_unfit >= g->cpu_steps.wait)
++		cpu = MP1_UMODE_FIXED_CPU_MHZ;
++
++	/* a faster clock when the present one isn't enough, not at the first doubt */
++	if (!gpu_full)
++		gpu = min(gpu, old_gpu);
++	if (!cpu_full)
++		cpu = min(cpu, old_cpu);
++	demand_step_note(&g->gpu_steps, old_gpu, gpu, now);
++	demand_step_note(&g->cpu_steps, old_cpu, cpu, now);
++	g->gpu_top = gpu;
++	g->cpu_top = cpu;
++	return gpu != old_gpu || cpu != old_cpu;
++}
++
++static void demand_set_step(struct demand_policy *g, struct demand_demand d,
++			    struct ps5_demand_snapshot s, u64 now)
++{
++	int ret;
++
++	if (!demand_step(g, d, s, now))
++		return;
++	ret = ps5_mp1_boost_window(g->gpu_top, g->cpu_top);
++	if (!ret)
++		return;
++	/* the window is still the old one, or the full one if the firmware refused it */
++	demand_step_reset(g, now);
++	if (ret == -EOPNOTSUPP)
++		WRITE_ONCE(boost_steps, false);
++	else
++		ps5_mp1_boost_window(g->gpu_top, g->cpu_top);
++}
++
+ static void demand_work(struct work_struct *work)
+ {
+ 	struct demand_policy *g = container_of(to_delayed_work(work), struct demand_policy, work);
+@@ -364,6 +493,9 @@ static void demand_work(struct work_struct *work)
+ 	 * NEED_UPDATE_LIMITS ensures a stale nominal cur cannot hide a retry;
+ 	 * the MP1 layer suppresses already acknowledged duplicate requests. */
+ 	target = clamp(target, p->min, p->max);
++	/* not on the way out of BOOST: the next sample puts the window back */
++	if (!s.boost || target == 3500000)
++		demand_set_step(g, d, s, now);
+ 	resolved = cpufreq_driver_resolve_freq(p, target);
+ 	idx = cpufreq_frequency_table_get_index(p, resolved);
+ 	if (idx >= 0 && p->cur == resolved &&
+@@ -413,6 +545,8 @@ static int demand_start(struct cpufreq_policy *policy)
+ 	g->invalid_since = 0;
+ 	g->last_valid = false;
+ 	g->light_khz = clamp(policy->cur, DEMAND_IDLE_KHZ, 3200000U);
++	demand_step_reset(g, 0);
++	ps5_mp1_boost_window(g->gpu_top, g->cpu_top);
+ 	ps5_mp1_demand_set_governor(true);
+ 	WRITE_ONCE(g->running, true);
+ 	queue_delayed_work(system_freezable_power_efficient_wq, &g->work,
+diff --git a/drivers/cpufreq/ps5-cpufreq_test.c b/drivers/cpufreq/ps5-cpufreq_test.c
+index 4937507ca..630a79ff6 100644
+--- a/drivers/cpufreq/ps5-cpufreq_test.c
++++ b/drivers/cpufreq/ps5-cpufreq_test.c
+@@ -60,6 +60,7 @@ static void demand_test_init(struct kunit *test, struct demand_test *t)
+ 	t->khz = TEST_BOOST_KHZ;
+ 	t->now = 1000;
+ 	t->starting = false;
++	demand_step_reset(t->g, t->now);
+ }
+ 
+ /*
+@@ -362,6 +363,137 @@ static void demand_test_many_threads(struct kunit *test)
+ 	}
+ }
+ 
++/* One sample in BOOST: the GPU and the busiest thread do this much work, in MHz. */
++static bool demand_test_step(struct demand_test *t, unsigned int cpu, unsigned int gpu)
++{
++	struct demand_demand d = {
++		.peak = min(100, cpu * 100 / t->g->cpu_top),
++		.mean = min(100, cpu * 100 / t->g->cpu_top) / 4,
++		.gpu = min(100, gpu * 100 / t->g->gpu_top),
++		.work = min(gpu, t->g->gpu_top), .valid = true, .starting = t->starting,
++	};
++	struct ps5_demand_snapshot s = {
++		.boost = t->khz == TEST_BOOST_KHZ, .ready = true, .valid = true,
++	};
++
++	t->now += DEMAND_SAMPLE_MS;
++	return demand_step(t->g, d, s, t->now);
++}
++
++/*
++ * Every steady load settles within 5 s on the slowest clock that does it in 80% of the
++ * time, and stays there. More than the slower ones can do gets the full clock.
++ */
++static void demand_test_steps(struct kunit *test)
++{
++	unsigned int cpu, gpu, want, i;
++	struct demand_test t;
++
++	for (gpu = 0; gpu <= 2300; gpu += 10) {
++		want = gpu <= 1280 ? 1600 : gpu <= 1440 ? 1800 : gpu <= 1600 ? 2000 :
++		       PS5_GPU_MHZ_CEIL;
++		for (cpu = 0; cpu <= 3500; cpu += 50) {
++			demand_test_init(test, &t);
++			for (i = 0; i < 50; i++)
++				demand_test_step(&t, cpu, gpu);
++			for (i = 0; i < 100; i++)
++				KUNIT_ASSERT_FALSE_MSG(test, demand_test_step(&t, cpu, gpu),
++						       "CPU %u MHz, GPU %u MHz", cpu, gpu);
++			KUNIT_ASSERT_EQ_MSG(test, t.g->gpu_top, want, "GPU %u MHz", gpu);
++			KUNIT_ASSERT_EQ_MSG(test, t.g->cpu_top, cpu <= 2000 ? 3100 : 3500,
++					    "CPU %u MHz", cpu);
++		}
++	}
++}
++
++/* From any step a load that needs more gets the full clock with the next sample. */
++static void demand_test_step_up(struct kunit *test)
++{
++	static const unsigned int light[] = { 1200, 1400, 1550 };
++	struct demand_test t;
++	unsigned int n, i;
++
++	for (n = 0; n < ARRAY_SIZE(light); n++) {
++		demand_test_init(test, &t);
++		for (i = 0; i < 50; i++)
++			demand_test_step(&t, 1000, light[n]);
++		KUNIT_ASSERT_LT(test, t.g->gpu_top, PS5_GPU_MHZ_CEIL);
++		KUNIT_ASSERT_EQ(test, t.g->cpu_top, 3100);
++		KUNIT_EXPECT_TRUE(test, demand_test_step(&t, 1000, 2200));
++		KUNIT_EXPECT_EQ(test, t.g->gpu_top, PS5_GPU_MHZ_CEIL);
++		KUNIT_EXPECT_EQ(test, t.g->cpu_top, 3100);
++		KUNIT_EXPECT_TRUE(test, demand_test_step(&t, 3300, 2200));
++		KUNIT_EXPECT_EQ(test, t.g->cpu_top, PS5_CPU_MHZ_CEIL);
++	}
++}
++
++/* A light load with a heavy moment every 4 s soon keeps the full clock. */
++static void demand_test_step_uneven(struct kunit *test)
++{
++	unsigned int i, early = 0, late = 0;
++	struct demand_test t;
++
++	demand_test_init(test, &t);
++	for (i = 0; i < 3000; i++) {
++		bool changed = demand_test_step(&t, 1000, i % 40 < 38 ? 1200 : 2200);
++
++		if (i < 600)
++			early += changed;
++		else
++			late += changed;
++	}
++	KUNIT_EXPECT_LE(test, early, 6);
++	KUNIT_EXPECT_EQ(test, late, 0);
++	KUNIT_EXPECT_EQ(test, t.g->gpu_top, PS5_GPU_MHZ_CEIL);
++
++	/* once the heavy moments are over, it gets the slower clock after all */
++	for (i = 0; i < 1200; i++)
++		demand_test_step(&t, 1000, 1200);
++	KUNIT_EXPECT_EQ(test, t.g->gpu_top, 1600);
++}
++
++/* Without a sample of the GPU its load counts as unknown, not as nothing. */
++static void demand_test_step_no_sample(struct kunit *test)
++{
++	struct ps5_demand_snapshot s = { .boost = true, .ready = true };
++	struct demand_demand d = { .valid = true };
++	struct demand_test t;
++	unsigned int i;
++
++	demand_test_init(test, &t);
++	for (i = 0; i < 50; i++) {
++		t.now += DEMAND_SAMPLE_MS;
++		KUNIT_ASSERT_FALSE(test, demand_step(t.g, d, s, t.now));
++	}
++	KUNIT_EXPECT_EQ(test, t.g->gpu_top, PS5_GPU_MHZ_CEIL);
++}
++
++/* Full clock in HOST, while the system starts, and with the switch off. */
++static void demand_test_step_off(struct kunit *test)
++{
++	struct demand_test t;
++	unsigned int n, i;
++
++	for (n = 0; n < 3; n++) {
++		demand_test_init(test, &t);
++		for (i = 0; i < 50; i++)
++			demand_test_step(&t, 1000, 1200);
++		KUNIT_ASSERT_EQ(test, t.g->gpu_top, 1600);
++		if (n == 0)
++			t.khz = 3200000;
++		else if (n == 1)
++			t.starting = true;
++		else
++			boost_steps = false;
++		KUNIT_EXPECT_TRUE(test, demand_test_step(&t, 1000, 1200));
++		KUNIT_EXPECT_EQ(test, t.g->gpu_top, PS5_GPU_MHZ_CEIL);
++		KUNIT_EXPECT_EQ(test, t.g->cpu_top, PS5_CPU_MHZ_CEIL);
++		for (i = 0; i < 50; i++)
++			KUNIT_ASSERT_FALSE(test, demand_test_step(&t, 1000, 1200));
++		boost_steps = true;
++	}
++}
++
+ static struct kunit_case demand_test_cases[] = {
+ 	KUNIT_CASE(demand_test_steady),
+ 	KUNIT_CASE(demand_test_steady_gpu),
+@@ -376,6 +508,11 @@ static struct kunit_case demand_test_cases[] = {
+ 	KUNIT_CASE(demand_test_gpu_idle),
+ 	KUNIT_CASE(demand_test_start),
+ 	KUNIT_CASE(demand_test_many_threads),
++	KUNIT_CASE(demand_test_steps),
++	KUNIT_CASE(demand_test_step_up),
++	KUNIT_CASE(demand_test_step_uneven),
++	KUNIT_CASE(demand_test_step_no_sample),
++	KUNIT_CASE(demand_test_step_off),
+ 	{}
+ };
+ 
+diff --git a/drivers/ps5/mp1/clock.c b/drivers/ps5/mp1/clock.c
+index 9a541f850..9017353ca 100644
+--- a/drivers/ps5/mp1/clock.c
++++ b/drivers/ps5/mp1/clock.c
+@@ -94,6 +94,23 @@ static const struct kernel_param_ops boost_cpu_max_ops = {
+ module_param_cb(oberon_boost_cpu_max_mhz, &boost_cpu_max_ops, &oberon_boost_cpu_max_mhz, 0644);
+ MODULE_PARM_DESC(oberon_boost_cpu_max_mhz, "Highest CPU clock in BOOST in MHz, for tests (3200-3500, default 3500)");
+ 
++/*
++ * BOOST's window. Sony's presets have the GPU at 2000 to 2230 MHz (Default), 2000
++ * (Mostly Fixed), 1800 (Fixed) or 1600 (Low Energy), and the CPU at 3200 to 3500, or
++ * 3100 with a fixed clock. The firmware runs the clocks at the upper end unless the
++ * budgets are spent, whatever there is to do, so the upper end decides what a game
++ * that waits for its next frame costs. The governor chooses it.
++ */
++static u32 boost_gpu_top_mhz = GPU_MHZ_MAX, boost_cpu_top_mhz = CPU_MHZ_MAX;
++static unsigned int boost_window_changes;
++static bool boost_window_refused;	/* a smaller window was, so Default for this boot */
++module_param(boost_gpu_top_mhz, uint, 0444);
++MODULE_PARM_DESC(boost_gpu_top_mhz, "Upper end of the GPU clock in BOOST, as the governor chose it, in MHz");
++module_param(boost_cpu_top_mhz, uint, 0444);
++MODULE_PARM_DESC(boost_cpu_top_mhz, "Upper end of the CPU clock in BOOST, as the governor chose it, in MHz");
++module_param(boost_window_changes, uint, 0444);
++MODULE_PARM_DESC(boost_window_changes, "Changes of the clock window while BOOST ran");
++
+ static u32 active_graphics_allowance_mw = GFX_ALLOWANCE_STOCK_MW;
+ static unsigned int power_updates;
+ static int power_last_error;
+@@ -176,17 +193,24 @@ bool mp1_power_tuning(void)
+ /*
+  * Universal Mode words for Sony's Default preset (F-102) from the Oberon C0
+  * table, first half: CPU 3200-3500 MHz at 18,893 mW, GPU 2000-2230 MHz, and
+- * gpu_mw as the GPU budget (173,000 mW stock). oberon_boost_cpu_max_mhz lowers
+- * the CPU's upper end.
++ * gpu_mw as the GPU budget (173,000 mW stock). Below Default's lower end both ends
++ * are the same, as in Sony's presets with fixed clocks. oberon_boost_cpu_max_mhz
++ * lowers the CPU's upper end as well.
+  */
+-static void umode_default_params(u32 params[5], u32 gpu_mw)
++static void umode_window_params(u32 params[5], u32 gpu_mw, u32 gpu_top, u32 cpu_top)
+ {
++	cpu_top = min(cpu_top, READ_ONCE(oberon_boost_cpu_max_mhz));
+ 	params[0] = 0;
+ 	params[1] = MP1_UMODE_56_BIT18 | MP1_UMODE_C0_CPU_MW_SET1;
+-	params[2] = (GPU_MHZ_MIN << 16) | CPU_MHZ_MIN;
+-	params[3] = (GPU_MHZ_MAX << 16) | READ_ONCE(oberon_boost_cpu_max_mhz);
++	params[2] = (min_t(u32, GPU_MHZ_MIN, gpu_top) << 16) | min_t(u32, CPU_MHZ_MIN, cpu_top);
++	params[3] = (gpu_top << 16) | cpu_top;
+ 	params[4] = (MP1_UMODE_C0_59_SET1 & ~MP1_UMODE_59_GPU_BUDGET) | gpu_mw;
+ }
++
++static void umode_default_params(u32 params[5], u32 gpu_mw)
++{
++	umode_window_params(params, gpu_mw, GPU_MHZ_MAX, CPU_MHZ_MAX);
++}
+ static int mp1_universal_mode_request_locked(u32 *params)
+ {
+ 	struct mp1_msg msg = {};
+@@ -279,6 +303,31 @@ int ps5_mp1_boost_enter(u32 cpu_mhz_min, u32 cpu_mhz_max, u32 gpu_mhz_min, u32 g
+ 	return mp1_universal_mode_enter(params);
+ }
+ EXPORT_SYMBOL_GPL(ps5_mp1_boost_enter);
++
++/*
++ * Universal Mode with the window the governor chose. The firmware may refuse one that
++ * GameOS doesn't use this way: then Default, and no smaller one until the next start.
++ */
++static int umode_request_window_locked(u32 gpu_mw)
++{
++	u32 params[5];
++	int ret;
++
++	lockdep_assert_held(&mp1_state_mutex);
++	umode_window_params(params, gpu_mw, boost_gpu_top_mhz, boost_cpu_top_mhz);
++	ret = mp1_universal_mode_request_locked(params);
++	if (ret != -EINVAL ||
++	    (boost_gpu_top_mhz == GPU_MHZ_MAX && boost_cpu_top_mhz == CPU_MHZ_MAX))
++		return ret;
++	pr_warn("Oberon: BOOST up to %u MHz (CPU %u) refused, the full window from now on\n",
++		boost_gpu_top_mhz, boost_cpu_top_mhz);
++	boost_gpu_top_mhz = GPU_MHZ_MAX;
++	boost_cpu_top_mhz = CPU_MHZ_MAX;
++	boost_window_refused = true;
++	umode_default_params(params, gpu_mw);
++	return mp1_universal_mode_request_locked(params);
++}
++
+ /* Do not infer a hardware state after a failed transaction. In particular,
+  * never issue a P-state request until Universal Mode exit is acknowledged. */
+ static int clock_exit_locked(void)
+@@ -360,7 +409,6 @@ int mp1_clock_query_gfx_locked(u32 *mhz)
+ static int power_apply_locked(u32 budget, bool again)
+ {
+ 	unsigned long lease = clock_gpu_ready_until;
+-	u32 params[5];
+ 	int ret;
+ 
+ 	lockdep_assert_held(&mp1_state_mutex);
+@@ -370,10 +418,9 @@ static int power_apply_locked(u32 budget, bool again)
+ 		return -EAGAIN;
+ 	if (budget == active_graphics_allowance_mw && !again)
+ 		return 0;
+-	umode_default_params(params, budget);
+ 	ret = clock_exit_locked();
+ 	if (!ret) {
+-		ret = mp1_universal_mode_request_locked(params);
++		ret = umode_request_window_locked(budget);
+ 		clock_owner_set_locked(ret ? CLOCK_OWNER_UNKNOWN : CLOCK_OWNER_BOOST);
+ 	}
+ 	if (ret) {
+@@ -387,13 +434,49 @@ static int power_apply_locked(u32 budget, bool again)
+ 	clock_gpu_ready = true;
+ 	clock_gpu_ready_until = lease;
+ 	clock_pstate = -1;
++	if (budget != active_graphics_allowance_mw)
++		pr_info("Oberon: requested allowance %u mW acknowledged\n", budget);
+ 	active_graphics_allowance_mw = budget;
+ 	power_updates++;
+ 	power_last_error = 0;
+-	pr_info("Oberon: requested allowance %u mW acknowledged\n", budget);
+ 	return 0;
+ }
+ 
++/*
++ * The governor's choice of BOOST's upper ends, one of Sony's presets each. At once if
++ * BOOST runs: it is left and entered again, about 1.2 ms. Else with the next entry.
++ */
++int ps5_mp1_boost_window(u32 gpu_top, u32 cpu_top)
++{
++	u32 gpu = boost_gpu_top_mhz, cpu = boost_cpu_top_mhz;
++	int ret;
++
++	if (gpu_top < MP1_UMODE_LOW_ENERGY_GPU_MHZ || gpu_top > GPU_MHZ_MAX ||
++	    cpu_top < MP1_UMODE_FIXED_CPU_MHZ || cpu_top > CPU_MHZ_MAX)
++		return -EINVAL;
++	guard(mutex)(&mp1_state_mutex);
++	if (gpu_top == gpu && cpu_top == cpu)
++		return 0;
++	if (boost_window_refused)
++		return -EOPNOTSUPP;
++	if (clock_owner == CLOCK_OWNER_BOOST && !mp1_budget_admit_locked())
++		return -EBUSY;
++	boost_gpu_top_mhz = gpu_top;
++	boost_cpu_top_mhz = cpu_top;
++	if (clock_owner != CLOCK_OWNER_BOOST)
++		return 0;
++	ret = power_apply_locked(active_graphics_allowance_mw, true);
++	if (ret) {
++		boost_gpu_top_mhz = gpu;
++		boost_cpu_top_mhz = cpu;
++		return ret;
++	}
++	boost_window_changes++;
++	pr_debug("Oberon: BOOST up to %u MHz, CPU %u MHz\n", gpu_top, cpu_top);
++	return boost_window_refused ? -EOPNOTSUPP : 0;
++}
++EXPORT_SYMBOL_GPL(ps5_mp1_boost_window);
++
+ /* Store HOST requests; publish BOOST updates only after acknowledgement. */
+ static int power_max_set(const char *val, const struct kernel_param *kp)
+ {
+@@ -445,7 +528,6 @@ static int boost_cpu_max_set(const char *val, const struct kernel_param *kp)
+ int ps5_mp1_clock_set_cpu(unsigned int pstate)
+ {
+ 	u32 entry_budget = GFX_ALLOWANCE_STOCK_MW;
+-	u32 params[5];
+ 	u64 started_ns;
+ 	int ret;
+ 
+@@ -480,8 +562,7 @@ int ps5_mp1_clock_set_cpu(unsigned int pstate)
+ 		return ret;
+ 	if (ps5_mp1_power_active())
+ 		entry_budget = oberon_graphics_max_mw;
+-	umode_default_params(params, entry_budget);
+-	ret = mp1_universal_mode_request_locked(params);
++	ret = umode_request_window_locked(entry_budget);
+ 	clock_pstate = -1;
+ 	clock_gpu_needs_set = true;
+ 	clock_owner_set_locked(ret ? CLOCK_OWNER_UNKNOWN : CLOCK_OWNER_BOOST);
+@@ -784,6 +865,9 @@ static int clock_policy_show(struct seq_file *m, void *unused)
+ 		   clock_gpu_boot_initial_mhz, clock_gpu_boot_acked,
+ 		   clock_gpu_boot_rejects, clock_gpu_boot_ack_mhz,
+ 		   clock_gpu_boot_first_rejected, clock_gpu_boot_first_recovered);
++	seq_printf(m, "boost_gpu_top_mhz %u\nboost_cpu_top_mhz %u\nboost_window_changes %u\nboost_window_refused %d\n",
++		   boost_gpu_top_mhz, boost_cpu_top_mhz, boost_window_changes,
++		   boost_window_refused);
+ 	/* What Linux asked for and the SMU accepted; in BOOST the SMU decides. */
+ 	seq_printf(m, "gpu_requested_mhz %u\n",
+ 		   clock_owner == CLOCK_OWNER_HOST && !clock_gpu_needs_set ?
+@@ -888,3 +972,7 @@ void mp1_clock_debugfs(struct dentry *dir)
+ 	debugfs_create_file("clock_policy", 0400, dir, NULL, &clock_policy_fops);
+ 	debugfs_create_file("core_pstate", 0400, dir, NULL, &core_pstate_fops);
+ }
++
++#if IS_ENABLED(CONFIG_PS5_KUNIT_TEST)
++#include "clock_test.c"
++#endif
+diff --git a/drivers/ps5/mp1/clock_test.c b/drivers/ps5/mp1/clock_test.c
+new file mode 100644
+index 000000000..e1398f983
+--- /dev/null
++++ b/drivers/ps5/mp1/clock_test.c
+@@ -0,0 +1,47 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * KUnit tests for the Universal Mode words of BOOST's window. Built into clock.c for
++ * its static helpers. No message is sent.
++ */
++
++#include <kunit/test.h>
++
++static void clock_test_window(struct kunit *test)
++{
++	static const struct {
++		u32 gpu, cpu, low, high;
++	} want[] = {
++		/* Sony's Default, then Mostly Fixed, the Oberon's BC Boost and Low Energy */
++		{ 2230, 3500, 2000 << 16 | 3200, 2230 << 16 | 3500 },
++		{ 2000, 3100, 2000 << 16 | 3100, 2000 << 16 | 3100 },
++		{ 1800, 3100, 1800 << 16 | 3100, 1800 << 16 | 3100 },
++		{ 1600, 3500, 1600 << 16 | 3200, 1600 << 16 | 3500 },
++	};
++	u32 p[5], q[5];
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(want); i++) {
++		umode_window_params(p, 150000, want[i].gpu, want[i].cpu);
++		KUNIT_EXPECT_EQ(test, p[0], 0);
++		KUNIT_EXPECT_EQ(test, p[1], BIT(18) | 18893);
++		KUNIT_EXPECT_EQ(test, p[2], want[i].low);
++		KUNIT_EXPECT_EQ(test, p[3], want[i].high);
++		KUNIT_EXPECT_EQ(test, p[4] & GENMASK(17, 0), 150000);
++	}
++	umode_window_params(p, 173000, 2230, 3500);
++	umode_default_params(q, 173000);
++	KUNIT_EXPECT_MEMEQ(test, p, q, sizeof(p));
++	KUNIT_EXPECT_EQ(test, q[4], 0x25c6a3c8);
++}
++
++static struct kunit_case clock_test_cases[] = {
++	KUNIT_CASE(clock_test_window),
++	{}
++};
++
++static struct kunit_suite clock_test_suite = {
++	.name = "ps5_mp1_clock",
++	.test_cases = clock_test_cases,
++};
++
++kunit_test_suite(clock_test_suite);
+diff --git a/include/linux/ps5/mp1.h b/include/linux/ps5/mp1.h
+index d9159d926..338cde3cc 100644
+--- a/include/linux/ps5/mp1.h
++++ b/include/linux/ps5/mp1.h
+@@ -182,6 +182,12 @@
+ #define MP1_UMODE_DEFAULT_GPU_MIN_MHZ	2000
+ #define MP1_UMODE_DEFAULT_GPU_MAX_MHZ	2230
+ 
++/* The clocks of the slower presets (modes 1 to 4), both ends the same. */
++#define MP1_UMODE_MOSTLY_FIXED_GPU_MHZ	2000
++#define MP1_UMODE_FIXED_GPU_MHZ		1800
++#define MP1_UMODE_LOW_ENERGY_GPU_MHZ	1600
++#define MP1_UMODE_FIXED_CPU_MHZ		3100	/* modes 1 and 3; mode 2 has 2500 */
++
+ /* Mode indexes; Oberon has 0-4, the Pro 0-9. */
+ enum mp1_umode {
+ 	MP1_UMODE_DEFAULT		= 0,	/* CPU 3200-3500, GPU 2000-2230 (Pro 2350) */
+diff --git a/include/linux/ps5/mp1_client.h b/include/linux/ps5/mp1_client.h
+index d1c71cb8e..0c62a776b 100644
+--- a/include/linux/ps5/mp1_client.h
++++ b/include/linux/ps5/mp1_client.h
+@@ -23,6 +23,7 @@ bool ps5_mp1_clock_active(void);
+ bool ps5_mp1_autonomous_available(void);
+ int ps5_mp1_clock_set_cpu(unsigned int pstate);
+ int ps5_mp1_clock_disable_boost(void);
++int ps5_mp1_boost_window(u32 gpu_top, u32 cpu_top);
+ int ps5_mp1_clock_gpu_apply(u32 mhz, unsigned long ready_until,
+ 			    unsigned long hold_until,
+ 			    bool *issue, bool *autonomous);

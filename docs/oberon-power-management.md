@@ -59,6 +59,22 @@ fresh BOOST admission. Firmware handles clocks and thermal management while
 in BOOST; fan control is independent. The retired allowance temperature target
 has no effect. Electrical telemetry remains available for monitoring.
 
+## Only as much clock as a game needs
+
+Universal Mode runs the GPU at the upper end of its window whatever there is
+to do. A game that has reached its frame rate then does each frame at up to
+2230 MHz and waits. The governor therefore gives BOOST the slowest of Sony's
+own presets (GPU 1600, 1800 or 2000 MHz, CPU 3100 MHz) that does the work of
+the last two seconds in 80% of the time. A GPU that is busy 90% of the time,
+or a busy CPU thread, gets the full clock again with the next sample, after
+0.1 s. A game that keeps needing it waits up to half a minute for the next
+step down.
+
+`sudo ps5-perf status` shows the present upper ends. To compare while a game
+runs: `echo 0 | sudo tee /sys/module/ps5_cpufreq/parameters/boost_steps`, and
+1 to go back. If the firmware refuses a slower window, the full one stays
+until the next start.
+
 ## GPU clock admission
 
 On the checked Oberon clock policy, an acknowledged initial HOST clock request

@@ -119,6 +119,9 @@ def status():
         ceiling = units(str(limit), 1000, 'W')
         note = ' (above stock experimental)' if limit > STOCK_ALLOWANCE_MW else ''
         rows.append(('Allowed range', f'60 W to {ceiling}{note}'))
+    top = read(PARAM / 'boost_gpu_top_mhz')
+    if s.get('owner') == 'boost' and top:
+        rows.append(('BOOST now up to', f'GPU {top} MHz, CPU {read(PARAM / "boost_cpu_top_mhz")} MHz'))
     rows.extend([
         ('Console fan', fan()),
         ('Firmware fault', flag(s.get('faulted'))),
