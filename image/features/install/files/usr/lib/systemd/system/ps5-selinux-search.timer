@@ -1,0 +1,8 @@
+[Unit]
+Description=Look for files in /etc without an SELinux label, once the start is over
+
+[Timer]
+OnBootSec=2min
+
+[Install]
+WantedBy=timers.target

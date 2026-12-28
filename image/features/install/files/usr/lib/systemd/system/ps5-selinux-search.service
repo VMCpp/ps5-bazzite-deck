@@ -1,0 +1,9 @@
+[Unit]
+Description=SELinux labels for files in /etc that an older version without SELinux wrote
+ConditionSecurity=selinux
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ps5-selinux-relabel --all
+Nice=10
+IOSchedulingClass=idle

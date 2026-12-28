@@ -3,8 +3,11 @@
 # and SELinux keeps services like NetworkManager away from unlabeled files. At the first start with SELinux, and again
 # after an older deployment was used: label /etc, /var and /boot, permissive meanwhile. /usr comes labeled with the
 # image. An older deployment always leaves something in the folders searched here.
+# All of /etc takes 0.13 s that the whole start would wait for: ps5-selinux-search.timer does that two minutes later.
+# The start only looks at the small folders that Wi-Fi, Ethernet and Bluetooth need.
 M=/var/lib/ps5-bazzite-deck/selinux-labeled-2
-[ -e "$M" ] && [ -z "$(find /etc /var/lib/NetworkManager /var/lib/bluetooth -xdev -context '*:unlabeled_t:*' -print -quit 2>/dev/null)" ] && exit 0
+if [ "${1:-}" = --all ]; then set -- /etc; else set -- /etc/NetworkManager; fi
+[ -e "$M" ] && [ -z "$(find "$@" /var/lib/NetworkManager /var/lib/bluetooth -xdev -context '*:unlabeled_t:*' -print -quit 2>/dev/null)" ] && exit 0
 was=$(getenforce)
 echo "ps5-selinux-relabel: labelling /etc, /var and /boot (SELinux $was)" > /dev/kmsg
 [ "$was" = Enforcing ] && setenforce 0
