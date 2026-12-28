@@ -1,0 +1,13 @@
+# Drivers that Bazzite's packages load at every start, for hardware that this console doesn't have
+system76
+system76_io
+system76_thelio_io
+nct6687
+ryzen_smu
+kvmfr
+gcadapter_oc
+hid_tmff_new
+hid_hori
+hid_logitech_new
+vhba
+iio_trig_hrtimer

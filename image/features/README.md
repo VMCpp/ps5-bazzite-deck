@@ -26,5 +26,7 @@ kernel's `/sys/firmware/ps5` (the GPU's PCI ID on older kernels), through `/usr/
 | `session` | Game Mode session hooks (waits for the graphics chip, a first picture while Steam starts), autologin clock fix, sessions that end before the network does | all |
 | `bluetooth` | IW620, MediaTek and Pro Bluetooth: controller import, connectable mode, revive, a controller that is dead after a wake, the Pro's own address | all (Pro address only on the Pro) |
 | `wifi` | IW620 Wi-Fi driver options, NetworkManager settings, repair service, Bazzite's Wi-Fi migration only once | all |
+| `one-console` | what Bazzite starts for hardware and uses that the one console this image is for doesn't have: off (`units-off`, `modules-off`) | the owner's Slim |
 
 A new feature is a new folder with `files/` and, if it has units to enable, a `units` file: `build.sh` needs no change.
+`units-off` and `modules-off` list units to mask and drivers that shouldn't load at every start.

@@ -1,0 +1,32 @@
+# What Bazzite starts for hardware and uses that this console doesn't have. build.sh masks each one;
+# sudo systemctl unmask NAME brings one back.
+
+# switches between two graphics chips. It starts the graphics driver for that, 2 s while Game Mode starts
+cardwired.service
+# Intel's power and heat control
+intel_lpmd.service
+thermald.service
+# mobile internet sticks, on any serial port it finds
+ModemManager.service
+# volume managers and RAID: the system is on one plain partition
+lvm2-monitor.service
+lvm2-lvmpolld.socket
+lvm-devices-import.service
+lvm-devices-import.path
+dm-event.socket
+raid-check.timer
+# printers
+cups.service
+cups.socket
+cups.path
+# smart cards, and logins from a company network
+pcscd.socket
+sssd-kcm.socket
+gssproxy.service
+rpc-statd-notify.service
+# the index of the manual pages, again at every start
+fedora-atomic-desktop-mandb-update.service
+# wakes the drive every half hour, and has nobody to tell
+smartd.service
+# counts installations
+rpm-ostree-countme.timer

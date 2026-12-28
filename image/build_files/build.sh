@@ -106,6 +106,13 @@ for f in "$CTX"/features/*/; do
 done
 mapfile -t units < <(cat "$CTX"/features/*/units)
 systemctl enable "${units[@]}"
+# a feature can also switch off what Bazzite starts: units-off (masked) and modules-off (not loaded at every start)
+while read -r u; do
+    systemctl mask "$u" || echo "::warning::$u could not be masked"
+done < <(cat "$CTX"/features/*/units-off 2>/dev/null | grep -v '^#' | grep .)
+while read -r m; do
+    find /usr/lib/modules-load.d /etc/modules-load.d -name '*.conf' -exec sed -Ei "/^[[:space:]]*${m//[-_]/[-_]}[[:space:]]*\$/d" {} +
+done < <(cat "$CTX"/features/*/modules-off 2>/dev/null | grep -v '^#' | grep .)
 # The Game Mode hook (/etc/gamescope-session-plus/sessions.d/steam) relies on these in Bazzite's session script
 for k in CLIENT_CONFIG_DIR_ETC post_gamescope_start gamescope_pid; do
     grep -qs "$k" /usr/share/gamescope-session-plus/gamescope-session-plus ||
