@@ -1,0 +1,11 @@
+#!/bin/sh
+# A start shows no splash and no text (plymouth.enable=0 and systemd.show_status=0 on the command line). One that hasn't
+# got to the login after this many seconds shows on the text console what it waits for.
+sleep "${1:-15}"
+up() { systemctl is-active -q display-manager.service; }
+if ! up; then
+    kill -54 "${PS5_INIT:-1}"       # SIGRTMIN+20: systemd shows its status
+    n=0
+    until up || [ $((n += 1)) -gt 300 ]; do sleep 2; done
+fi
+kill -55 "${PS5_INIT:-1}"           # SIGRTMIN+21: no longer. The initramfs may have switched it on too

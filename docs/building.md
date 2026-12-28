@@ -34,9 +34,9 @@ initramfs emergency shell, `ps5-rollback` does that by itself (below). The files
 ### PS5 hardware
 
 - **Kernel**: the PS5 kernel replaces Bazzite's, with the same packages removed and the initramfs built as Bazzite
-  builds it, plus three dracut modules: `ps5-dumps` (the firmware and pairings the loader puts in the initrd, to
-  `/run/ps5`), `ps5-ostree-path` (a deployment under the other `boot.N` on M.2 installs) and `ps5-rollback` (the
-  automatic rollback, from the emergency hook). Bazzite's out-of-tree
+  builds it, plus four dracut modules: `ps5-dumps` (the firmware and pairings the loader puts in the initrd, to
+  `/run/ps5`), `ps5-ostree-path` (a deployment under the other `boot.N` on M.2 installs), `ps5-rollback` (the
+  automatic rollback, from the emergency hook) and `ps5-late-amdgpu` (the graphics driver loads in the real system). Bazzite's out-of-tree
   drivers went with its kernel; `image/kmods/` builds every one of them again for ours (`modules.list`). SELinux and
   composefs as on Bazzite, with `ps5-selinux-relabel` labelling what images without SELinux (up to v3.4.6) wrote. The
   GPU's `cyan_skillfish` firmware is stored unpacked, because amdgpu writes into it on the PS5.
@@ -80,7 +80,9 @@ initramfs emergency shell, `ps5-rollback` does that by itself (below). The files
 
 - Off: `bazzite-hardware-setup` (x86 kernel options), `bootloader-update` and greenboot (GRUB), Steam's OS update
   check (updates are `sudo bootc upgrade`; Bazzite's updater needs SELinux, on the PS5 since v3.4.7, so this can come
-  back once that is confirmed), `bazzite-rollback-helper` (it rebases to images without the PS5 kernel).
+  back once that is confirmed), `bazzite-rollback-helper` (it rebases to images without the PS5 kernel), the boot
+  splash (its picture takes the HDMI chip 2 s, and the start waited for it). Game Mode's first window has Bazzite's
+  logo instead (`first-picture`), and a start that takes long shows what it waits for (`ps5-slow-start`).
 - Steam's OS Update Channel switches between this image's `:stable` and `:beta` (`os-branch-select`).
 - Identity: `os-release` and `image-info.json` name this image, its channel and where to get help.
 - The emergency and rescue shells open without a root password; SSH and the text consoles on tty2 to tty6 are on.
