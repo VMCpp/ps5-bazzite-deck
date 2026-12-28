@@ -1,0 +1,149 @@
+From: VMCpp <30407192+VMCpp@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 19:02:28 +0000
+Subject: [PATCH] PS5: gpufreq: go by the busier of the last two polls
+
+A poll covers 50 ms. At 60 pictures a second that is always three of them,
+at 30 it is one or two, so a steady load looks light at one poll and heavy
+at the next. The GPU also takes about 50 ms to follow a new clock: the
+first poll after a lower one still sees work done at the old clock, asks
+for too little, and the next one asks for the maximum.
+
+Go by the busier of the last two polls. A higher load still counts at once,
+a lower one 50 ms later.
+
+Both governors' code against a model of the GPU, a steady load of 27% of
+the full clock, average clock and late pictures in 1000:
+
+  pictures a second   before          after
+  24                  1532 MHz, 24    1561 MHz, 0
+  30                  1515 MHz, 7     1107 MHz, 0
+  45                  1452 MHz, 5     1001 MHz, 0
+  50                  1359 MHz, 0     1001 MHz, 0
+  60                   981 MHz, 0     1000 MHz, 0
+
+On a Slim the load at 30 pictures a second took 26 W before, 6 W more than
+the same work at 60. The change has not run on a console yet.
+
+diff --git a/drivers/ps5/gpufreq.c b/drivers/ps5/gpufreq.c
+index d9f6a83e1..214a79b4d 100644
+--- a/drivers/ps5/gpufreq.c
++++ b/drivers/ps5/gpufreq.c
+@@ -41,6 +41,7 @@ struct ps5_gpufreq {
+ 	ps5_gpu_busy_ns_t busy_ns;
+ 	u64 busy;
+ 	ktime_t stamp;
++	unsigned int load;	/* work at the last poll, busy share x clock, in MHz */
+ 	struct delayed_work thermal;
+ 	struct mutex lock;	/* fields below, SMU requests */
+ 	unsigned long want;	/* governor's OPP */
+@@ -340,6 +341,7 @@ static int ps5_gpufreq_status(struct device *dev,
+ 	u64 busy = gf->busy_ns(dev->parent);
+ 	ktime_t now = ktime_get();
+ 	int mhz = READ_ONCE(gf->mhz);
++	unsigned int clock, load;
+ 
+ 	/*
+ 	 * The clock this load ran at is the one the SMU accepted. A measured one can be
+@@ -355,6 +357,20 @@ static int ps5_gpufreq_status(struct device *dev,
+ 	stat->total_time = ktime_to_ns(ktime_sub(now, gf->stamp));
+ 	gf->busy = busy;
+ 	gf->stamp = now;
++
++	/*
++	 * Go by the busier of the last two polls. The GPU takes about 50 ms to follow a new
++	 * clock: the first poll after a lower one still sees work done at the old clock. By
++	 * itself it asks for too little, and the next one for the maximum.
++	 */
++	clock = stat->current_frequency / HZ_PER_MHZ;
++	if (!clock || !stat->total_time)
++		return 0;
++	load = div64_u64((u64)stat->busy_time * clock, stat->total_time);
++	if (gf->load > load)
++		stat->busy_time = min_t(u64, stat->total_time,
++					div_u64((u64)gf->load * stat->total_time, clock));
++	gf->load = load;
+ 	return 0;
+ }
+ 
+diff --git a/drivers/ps5/gpufreq_test.c b/drivers/ps5/gpufreq_test.c
+index 40e057d1f..127e9e6f0 100644
+--- a/drivers/ps5/gpufreq_test.c
++++ b/drivers/ps5/gpufreq_test.c
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+- * KUnit test for the GPU clock: which one devfreq's governor works from. Built into
+- * gpufreq.c for its static helpers.
++ * KUnit tests for the GPU clock: the clock and the load devfreq's governor works from.
++ * Built into gpufreq.c for its static helpers.
+  */
+ 
+ #include <kunit/test.h>
+@@ -16,9 +16,24 @@ static int gpufreq_test_cur_freq(struct device *dev, unsigned long *freq)
+ 	return 0;
+ }
+ 
++static u64 gpufreq_test_busy;
++
+ static u64 gpufreq_test_busy_ns(struct device *dev)
+ {
+-	return 0;
++	return gpufreq_test_busy;
++}
++
++/* one poll after 50 ms at mhz, of which the GPU was busy for pct; the load it reports, in % */
++static unsigned int gpufreq_test_poll(struct ps5_gpufreq *gf, struct device *dev, int mhz,
++				      unsigned int pct)
++{
++	struct devfreq_dev_status st = {};
++
++	gf->mhz = mhz;
++	gf->stamp = ktime_sub_ms(ktime_get(), 50);
++	gpufreq_test_busy = gf->busy + pct * 50 * NSEC_PER_MSEC / 100;
++	ps5_gpufreq_status(dev, &st);
++	return DIV_ROUND_CLOSEST_ULL((u64)st.busy_time * 100, st.total_time);
+ }
+ 
+ static void gpufreq_test_status_clock(struct kunit *test)
+@@ -52,8 +67,41 @@ static void gpufreq_test_status_clock(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, st.current_frequency, 2230 * HZ_PER_MHZ);
+ }
+ 
++/* A higher load counts at once, a lower one when two polls in a row see it. */
++static void gpufreq_test_two_polls(struct kunit *test)
++{
++	struct device *dev = kunit_kzalloc(test, sizeof(*dev), GFP_KERNEL);
++	struct ps5_gpufreq *gf = kunit_kzalloc(test, sizeof(*gf), GFP_KERNEL);
++	unsigned int load;
++
++	KUNIT_ASSERT_NOT_NULL(test, dev);
++	KUNIT_ASSERT_NOT_NULL(test, gf);
++	dev_set_drvdata(dev, gf);
++	gf->busy_ns = gpufreq_test_busy_ns;
++
++	KUNIT_EXPECT_EQ(test, gpufreq_test_poll(gf, dev, 1000, 60), 60);
++	KUNIT_EXPECT_EQ(test, gpufreq_test_poll(gf, dev, 1000, 100), 100);
++
++	/* 600 MHz of work, set from 2230 to 1000 MHz: the GPU follows late and looks 39% busy */
++	gf->load = 0;
++	KUNIT_EXPECT_EQ(test, gpufreq_test_poll(gf, dev, 2230, 27), 27);
++	load = gpufreq_test_poll(gf, dev, 1000, 39);
++	KUNIT_EXPECT_GE(test, load, 58);
++	KUNIT_EXPECT_LE(test, load, 62);
++	KUNIT_EXPECT_EQ(test, gpufreq_test_poll(gf, dev, 1000, 60), 60);
++
++	/* the load is gone: the second poll says so */
++	KUNIT_EXPECT_EQ(test, gpufreq_test_poll(gf, dev, 1000, 5), 60);
++	KUNIT_EXPECT_EQ(test, gpufreq_test_poll(gf, dev, 1000, 5), 5);
++
++	/* more work than the clock can do is never more than 100% */
++	KUNIT_EXPECT_EQ(test, gpufreq_test_poll(gf, dev, 2230, 67), 67);
++	KUNIT_EXPECT_EQ(test, gpufreq_test_poll(gf, dev, 500, 60), 100);
++}
++
+ static struct kunit_case gpufreq_test_cases[] = {
+ 	KUNIT_CASE(gpufreq_test_status_clock),
++	KUNIT_CASE(gpufreq_test_two_polls),
+ 	{}
+ };
+ 
