@@ -1,0 +1,9 @@
+[Unit]
+Description=PS5: after an update, note what a start needs once Steam is up
+
+[Timer]
+OnBootSec=40s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

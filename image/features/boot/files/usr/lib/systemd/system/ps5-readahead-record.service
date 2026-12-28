@@ -1,0 +1,10 @@
+[Unit]
+Description=PS5: lists what Steam needed for this start
+ConditionPathExists=/run/ps5-readahead-record
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/ps5/readahead record
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle

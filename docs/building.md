@@ -72,6 +72,9 @@ initramfs emergency shell, `ps5-rollback` does that by itself (below). The files
 - **DirectMesh**, a second RADV with Mesh shaders, as the session's Vulkan driver on the original PS5 and Slim
   (`ps5-directmesh`, `60-ps5-directmesh`), and the Game Mode hook that keeps it off gamescope and restarts Game Mode
   after a gamescope crash.
+- **Steam's files ahead of time** (`ps5-readahead`): the first start of a new version of Steam or the system lists what
+  Steam and Game Mode read (`ps5-readahead-record`, 40 s after the kernel), every start after it reads those parts
+  while the system is still starting. `sudo ps5-try systemd.mask=ps5-readahead.service` leaves it out of one restart.
 - **Kernel options** (`kargs.d/10-ps5.toml`, each with its reason there), [**PS5 power management**](oberon-power-management.md)
   (`ps5-perf` and `ps5-clockgate-check`), **`ps5-fan`** for the fan, **`ps5-swapfile`** below zram, **warm reboot** (`ps5-kexec`, `ps5-warm-reboot`, the reboot units, and a
   `kexec` stand-in when kexec-tools isn't installed).

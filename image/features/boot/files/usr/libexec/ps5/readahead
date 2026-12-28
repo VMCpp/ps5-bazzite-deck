@@ -1,0 +1,158 @@
+#!/usr/bin/python3
+"""Reads what Steam and Game Mode need for a start into memory while the system is still starting.
+
+  readahead replay   early in the start: reads the parts of files that the last recording lists
+  readahead record   when Steam has started: lists what is in memory now
+
+What a start needs only changes with Steam or the system. So a recording is made once per version of them, in a start
+without a replay (otherwise everything that was ever read would stay on the list), and used by every start after it.
+"""
+import concurrent.futures
+import ctypes
+import mmap
+import os
+import re
+import stat
+import sys
+
+ROOT = os.environ.get("PS5_ROOT", "")
+LIST = ROOT + "/var/lib/ps5-bazzite-deck/readahead.list"
+WANTED = ROOT + "/run/ps5-readahead-record"
+PAGE = mmap.PAGESIZE
+GAP = 32                     # pages: two parts this close to each other are read as one
+MAX = 1536 << 20             # bytes in all
+# games, what belongs to them, and what a start doesn't show
+SKIP = {"steamapps", "compatibilitytools.d", "logs", "dumps", "librarycache", "userdata", "depotcache"}
+libc = ctypes.CDLL(None, use_errno=True)
+libc.mmap.restype = ctypes.c_void_p
+libc.mmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long)
+libc.munmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t)
+libc.mincore.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p)
+
+
+def homes():
+    base = ROOT + "/var/home"
+    return [f"{base}/{u}" for u in sorted(os.listdir(base))] if os.path.isdir(base) else []
+
+
+def version():
+    """Of the system and of Steam's own files."""
+    parts = []
+    files = [ROOT + "/usr/share/ps5-bazzite-bootc/VERSION"]
+    for home in homes():
+        d = home + "/.local/share/Steam/package"
+        if os.path.isdir(d):
+            files += [f"{d}/{f}" for f in sorted(os.listdir(d)) if f.endswith((".manifest", ".installed"))]
+    for f in files:
+        try:
+            s = os.stat(f)
+            parts.append(f"{f}:{s.st_size}:{s.st_mtime_ns}")
+        except OSError:
+            pass
+    return "|".join(parts)
+
+
+def in_memory(path):
+    """[(first page, pages)] of the file that are in memory."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        s = os.fstat(fd)
+        if not stat.S_ISREG(s.st_mode) or not s.st_size:
+            return []
+        at = libc.mmap(None, s.st_size, mmap.PROT_READ, mmap.MAP_SHARED, fd, 0)
+        if at in (None, ctypes.c_void_p(-1).value):
+            return []
+        there = ctypes.create_string_buffer((s.st_size + PAGE - 1) // PAGE)
+        ok = libc.mincore(at, s.st_size, there) == 0
+        libc.munmap(at, s.st_size)
+    finally:
+        os.close(fd)
+    found = []
+    # bit 0 says that the page is there, the others mean nothing
+    for m in re.finditer(b"\1+", bytes(there.raw).translate(bytes(i & 1 for i in range(256)))) if ok else ():
+        if found and m.start() - sum(found[-1]) <= GAP:
+            found[-1] = (found[-1][0], m.end() - found[-1][0])
+        else:
+            found.append((m.start(), m.end() - m.start()))
+    return found
+
+
+def candidates():
+    """Everything of Steam's own, the graphics driver's cache, and what the running programs have mapped."""
+    for home in homes():
+        for top in (home + "/.local/share/Steam", home + "/.cache/mesa_shader_cache", home + "/.cache/mesa_shader_cache_db"):
+            for d, dirs, files in os.walk(top):
+                dirs[:] = sorted(x for x in dirs if x not in SKIP)
+                yield from (f"{d}/{f}" for f in sorted(files))
+    mapped = set()
+    proc = ROOT + "/proc"
+    for pid in filter(str.isdigit, os.listdir(proc)):
+        try:
+            with open(f"{proc}/{pid}/maps", encoding="utf-8", errors="surrogateescape") as f:
+                mapped.update(l.split(None, 5)[5].rstrip("\n") for l in f if " /usr/" in l and "(deleted)" not in l)
+        except OSError:
+            pass
+    yield from sorted(ROOT + p for p in mapped)
+
+
+def record():
+    if not os.path.exists(WANTED):
+        return "nothing changed since the last recording"
+    os.unlink(WANTED)
+    total, lines, seen = 0, [version()], set()
+    for path in candidates():
+        if path in seen or "\n" in path or "\t" in path:
+            continue
+        seen.add(path)
+        try:
+            parts = in_memory(path)
+        except OSError:
+            continue
+        size = sum(n for _, n in parts) * PAGE
+        if parts and total + size <= MAX:
+            total += size
+            lines.append(path + "\t" + ",".join(f"{a}+{n}" for a, n in parts))
+    os.makedirs(os.path.dirname(LIST), exist_ok=True)
+    with open(LIST + ".new", "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(LIST + ".new", LIST)
+    return f"{len(lines) - 1} files, {total >> 20} MiB for the next starts"
+
+
+def read(line):
+    path, _, parts = line.partition("\t")
+    n = 0
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return 0
+    try:
+        for part in parts.split(","):
+            a, _, b = part.partition("+")
+            os.posix_fadvise(fd, int(a) * PAGE, int(b) * PAGE, os.POSIX_FADV_WILLNEED)
+            n += int(b) * PAGE
+    except (OSError, ValueError):
+        pass
+    finally:
+        os.close(fd)
+    return n
+
+
+def replay():
+    try:
+        with open(LIST, encoding="utf-8", errors="surrogateescape") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        lines = [""]
+    if lines[0] != version() or len(lines) < 3:
+        open(WANTED, "w").close()
+        return "new version of Steam or the system: this start is recorded"
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        total = sum(pool.map(read, lines[1:-1], chunksize=16))
+    return f"{len(lines) - 2} files, {total >> 20} MiB"
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] not in (["record"], ["replay"]):
+        sys.exit(__doc__)
+    print({"record": record, "replay": replay}[sys.argv[1]]())
