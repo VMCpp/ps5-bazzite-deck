@@ -138,3 +138,8 @@
 70-connectivity/ps5-mediatek-search.patch              # Slim: searching for Bluetooth devices no longer drops the connected controller (drukqsr, #265)
 60-display/ps5-hdmi-it-content.patch                   # hdmi.it_content=0 for TVs that show everything blocky (skazzy3), on by default
 60-display/ps5-flava3-vrr-auto.patch                   # the HDMI VRR packet by itself for displays without FreeSync: AV receivers, Sony TVs (#278)
+60-display/ps5-hdmi-one-setup.patch                    # a display that appears after the start: its picture is no longer set up four times before the compositor chooses a mode
+60-display/ps5-hdmi-compositor-setup.patch             # a display that appears after the start: the compositor sets it up at once, not after 2 s in the old mode; only the sound's own setup follows (FLAVA3)
+60-display/ps5-hdmi-live-hdr.patch                     # FLAVA3: HDR on and off in the running picture, without a new setup; amdgpu.ps5_live_hdr=0 off
+60-display/ps5-flava3-frl-yuv422.patch                 # hdmi.frl_yuv422=1: 4K120 on FLAVA3 as 4:2:2 with 10 bits per colour instead of RGB with 6
+60-display/ps5-flava3-off-time.patch                   # FLAVA3: a setup takes 0.3 to 0.5 s less, the time the output is off already counts; hdmi.off_ms
