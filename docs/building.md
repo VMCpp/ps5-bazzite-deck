@@ -86,6 +86,8 @@ initramfs emergency shell, `ps5-rollback` does that by itself (below). The files
   back once that is confirmed), `bazzite-rollback-helper` (it rebases to images without the PS5 kernel), the boot
   splash (its picture takes the HDMI chip 2 s, and the start waited for it). A start that takes long shows what it waits
   for (`ps5-slow-start`).
+- Game Mode starts Steam without `cardwire` (`steam-direct.sh`), which picks one of two graphics chips. Its service is
+  off (`features/one-console/units-off`), and without it `cardwire` starts nothing.
 - Steam's OS Update Channel switches between this image's `:stable` and `:beta` (`os-branch-select`).
 - Identity: `os-release` and `image-info.json` name this image, its channel and where to get help.
 - The emergency and rescue shells open without a root password; SSH and the text consoles on tty2 to tty6 are on.

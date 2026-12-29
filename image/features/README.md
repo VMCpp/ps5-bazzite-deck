@@ -29,4 +29,4 @@ kernel's `/sys/firmware/ps5` (the GPU's PCI ID on older kernels), through `/usr/
 | `one-console` | what Bazzite starts for hardware and uses that the one console this image is for doesn't have: off (`units-off`, `modules-off`) | the owner's Slim |
 
 A new feature is a new folder with `files/` and, if it has units to enable, a `units` file: `build.sh` needs no change.
-`units-off` and `modules-off` list units to mask and drivers that shouldn't load at every start.
+`units-off` and `modules-off` list units to disable and mask, and drivers that shouldn't load at every start.

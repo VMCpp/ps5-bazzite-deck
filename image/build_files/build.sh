@@ -98,6 +98,7 @@ if [ ! -e /usr/sbin/kexec ]; then
 fi
 bash "$CTX/build_files/bt-mainconf.sh" /etc/bluetooth/main.conf
 bash "$CTX/build_files/automount-skip-mounted.sh"
+bash "$CTX/build_files/steam-direct.sh"
 
 # --- the PS5 files, one folder per feature (features/README.md): each one's files/ is laid over /, and the
 #     units listed in its units file are enabled
@@ -106,8 +107,11 @@ for f in "$CTX"/features/*/; do
 done
 mapfile -t units < <(cat "$CTX"/features/*/units)
 systemctl enable "${units[@]}"
-# a feature can also switch off what Bazzite starts: units-off (masked) and modules-off (not loaded at every start)
+# a feature can also switch off what Bazzite starts: units-off (disabled and masked) and modules-off (not loaded at every
+# start). Masked alone isn't enough: a mask taken away on the console stays away in every later version, and the unit's
+# start link would still be there
 while read -r u; do
+    systemctl disable "$u" || echo "::warning::$u could not be disabled"
     systemctl mask "$u" || echo "::warning::$u could not be masked"
 done < <(cat "$CTX"/features/*/units-off 2>/dev/null | grep -v '^#' | grep .)
 while read -r m; do
