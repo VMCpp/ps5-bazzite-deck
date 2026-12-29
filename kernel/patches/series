@@ -166,3 +166,4 @@
 50-gpu/ps5-cu-unlock-chosen.patch                      # amdgpu.ps5_cu_unlock=16 plus a mask: the compute units that are off can be switched on per shader array, off by default
 40-mp1/ps5-governor-switches.patch                     # the governors' limits as module parameters that apply at once, for measurements; same defaults
 40-mp1/ps5-boost-steps.patch                           # BOOST gets the slowest of Sony's presets (1600, 1800, 2000 MHz, CPU 3100) that does the load in 80% of the time; ps5_cpufreq.boost_steps=0 off
+60-display/ps5-hdmi-hdr-no-output.patch                # FLAVA3: HDR that changes while the TV is off is sent once the picture is back; the chip never answered then, which could hang the console
