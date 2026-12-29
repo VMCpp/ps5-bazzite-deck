@@ -6,6 +6,7 @@
 
 What a start needs only changes with Steam or the system. So a recording is made once per version of them, in a start
 without a replay (otherwise everything that was ever read would stay on the list), and used by every start after it.
+A start in which Steam updates itself or Game Mode doesn't come up reads other things: then the next one is recorded.
 """
 import concurrent.futures
 import ctypes
@@ -32,14 +33,20 @@ libc.mincore.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p)
 
 
 def homes():
+    """The home folders. Without links: /var/home/deck is one to ps5, and all of Steam would be listed twice."""
     base = ROOT + "/var/home"
-    return [f"{base}/{u}" for u in sorted(os.listdir(base))] if os.path.isdir(base) else []
+    return [e.path for e in sorted(os.scandir(base), key=lambda e: e.name) if not e.is_symlink()] if os.path.isdir(base) else []
 
 
 def version():
-    """Of the system and of Steam's own files."""
-    parts = []
-    files = [ROOT + "/usr/share/ps5-bazzite-bootc/VERSION"]
+    """Of the system and of Steam's own files, in one line. Of the system its text: all files of an image have the same
+    time, and the next version's can have the same size."""
+    parts, files = [], []
+    try:
+        with open(ROOT + "/usr/share/ps5-bazzite-bootc/VERSION", encoding="utf-8", errors="replace") as f:
+            parts.append(" ".join(f.read().split()))
+    except OSError:
+        pass
     for home in homes():
         d = home + "/.local/share/Steam/package"
         if os.path.isdir(d):
@@ -96,28 +103,52 @@ def candidates():
     yield from sorted(ROOT + p for p in mapped)
 
 
+def running():
+    """The names of the programs that run."""
+    names = set()
+    for pid in filter(str.isdigit, os.listdir(ROOT + "/proc")):
+        try:
+            with open(f"{ROOT}/proc/{pid}/comm", encoding="utf-8", errors="replace") as f:
+                names.add(f.read().strip())
+        except OSError:
+            pass
+    return names
+
+
 def record():
-    if not os.path.exists(WANTED):
+    try:
+        with open(WANTED, encoding="utf-8", errors="surrogateescape") as f:
+            before = f.read()
+    except OSError:
         return "nothing changed since the last recording"
     os.unlink(WANTED)
-    total, lines, seen = 0, [version()], set()
+    if version() != before:
+        return "Steam was updated in this start, so the next one is recorded"
+    names = running()
+    if "steamwebhelper" not in names or not names & {"gamescope", "gamescope-wl"}:
+        return "Game Mode isn't up, so the next start is recorded"
+    found = {}
     for path in candidates():
-        if path in seen or "\n" in path or "\t" in path:
+        if path in found or "\n" in path or "\t" in path:
             continue
-        seen.add(path)
         try:
-            parts = in_memory(path)
+            found[path] = in_memory(path)
         except OSError:
             continue
-        size = sum(n for _, n in parts) * PAGE
-        if parts and total + size <= MAX:
-            total += size
-            lines.append(path + "\t" + ",".join(f"{a}+{n}" for a, n in parts))
+    size = {path: sum(n for _, n in parts) * PAGE for path, parts in found.items() if parts}
+    total = everything = sum(size.values())
+    # too much for one start: the largest files stay out, so that as few as possible are missing
+    for path in sorted(size, key=size.get, reverse=True):
+        if total <= MAX:
+            break
+        total -= size.pop(path)
+    lines = [before] + [path + "\t" + ",".join(f"{a}+{n}" for a, n in found[path]) for path in size]
     os.makedirs(os.path.dirname(LIST), exist_ok=True)
     with open(LIST + ".new", "w", encoding="utf-8", errors="surrogateescape") as f:
         f.write("\n".join(lines) + "\n")
     os.replace(LIST + ".new", LIST)
-    return f"{len(lines) - 1} files, {total >> 20} MiB for the next starts"
+    left = f", {everything - total >> 20} MiB in large files left out" if total < everything else ""
+    return f"{len(size)} files, {total >> 20} MiB for the next starts{left}"
 
 
 def read(line):
@@ -146,8 +177,10 @@ def replay():
             lines = f.read().split("\n")
     except OSError:
         lines = [""]
-    if lines[0] != version() or len(lines) < 3:
-        open(WANTED, "w").close()
+    now = version()
+    if lines[0] != now or len(lines) < 3:
+        with open(WANTED, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write(now)
         return "new version of Steam or the system: this start is recorded"
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         total = sum(pool.map(read, lines[1:-1], chunksize=16))

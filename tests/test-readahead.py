@@ -26,12 +26,16 @@ class Readahead(unittest.TestCase):
         self.addCleanup(os.environ.pop, 'PS5_ROOT', None)
         self.root = Path(self.dir.name)
         self.steam = self.root / 'var/home/ps5/.local/share/Steam'
-        for d in ('usr/share/ps5-bazzite-bootc', 'usr/lib64', 'run', 'proc/77', 'proc/self', 'var/lib/ps5-bazzite-deck'):
+        for d in ('usr/share/ps5-bazzite-bootc', 'usr/lib64', 'run', 'proc/77', 'proc/78', 'proc/self', 'var/lib/ps5-bazzite-deck'):
             (self.root / d).mkdir(parents=True)
         for d in ('package', 'steamrt64', 'steamapps/common/game', 'logs', 'appcache/librarycache'):
             (self.steam / d).mkdir(parents=True)
-        (self.root / 'usr/share/ps5-bazzite-bootc/VERSION').write_text('deck=v1\n')
-        (self.steam / 'package/steam_client.manifest').write_text('1')
+        self.system = self.root / 'usr/share/ps5-bazzite-bootc/VERSION'
+        self.system.write_text('version=1\ndeck=v1\n')
+        self.manifest = self.steam / 'package/steam_client.manifest'
+        self.manifest.write_text('1')
+        (self.root / 'proc/77/comm').write_text('steamwebhelper\n')
+        (self.root / 'proc/78/comm').write_text('gamescope-wl\n')
         self.files = {n: self.make(self.steam / n, 400) for n in (
             'steamrt64/libcef.so', 'steamrt64/unused.so', 'steamapps/common/game/data.pak', 'logs/log.txt', 'appcache/appinfo.vdf',
             'appcache/librarycache/1.jpg')}
@@ -110,6 +114,60 @@ class Readahead(unittest.TestCase):
                 self.assertIn('is recorded', self.program.replay())
                 self.assertRegex(self.program.record(), 'for the next starts')
                 self.assertRegex(self.program.replay(), r'^\d+ files')
+
+    def test_the_next_image_can_have_the_same_size_and_time(self):
+        """Test versions 17 and 18: 259 bytes each, and every file of an image is from 1970."""
+        os.utime(self.system, (0, 0))
+        self.start()
+        self.system.write_text('version=1\ndeck=v2\n')
+        os.utime(self.system, (0, 0))
+        self.assertIn('is recorded', self.program.replay())
+
+    def test_a_start_with_an_update_of_steam_is_not_recorded(self):
+        """Its list was full of what the update had written: 1536 MiB, without the interface and the system's files."""
+        self.assertIn('this start is recorded', self.program.replay())
+        self.manifest.write_text('a new Steam')
+        self.touch(self.files['steamrt64/unused.so'], 0, 400)
+        self.assertIn('next one is recorded', self.program.record())
+        self.assertFalse(os.path.exists(self.program.LIST))
+        self.forget(self.files['steamrt64/unused.so'])
+        self.assertRegex(self.start(), 'for the next starts$')
+        self.assertNotIn('var/home/ps5/.local/share/Steam/steamrt64/unused.so', self.listed())
+        self.assertRegex(self.program.replay(), r'^\d+ files')
+
+    def test_only_game_mode_is_recorded(self):
+        """Test version 17's first start ended on the desktop, with Steam's window there."""
+        self.start()
+        before = self.listed()
+        self.system.write_text('version=1\ndeck=v3\n')
+        for pid, instead in ((78, 'kwin_wayland'), (78, 'gamescope-sessi'), (77, 'steam')):
+            with self.subTest(instead=instead):
+                comm = self.root / f'proc/{pid}/comm'
+                name = comm.read_text()
+                comm.write_text(instead + '\n')
+                self.assertIn('this start is recorded', self.program.replay())
+                self.assertIn('next start is recorded', self.program.record())
+                self.assertEqual(self.listed(), before)
+                self.assertIn('nothing changed', self.program.record())
+                comm.write_text(name)
+        self.assertRegex(self.start(), 'for the next starts$')
+        self.assertRegex(self.program.replay(), r'^\d+ files')
+
+    def test_a_link_to_a_home_is_not_a_second_one(self):
+        """/var/home/deck -> /var/home/ps5: all of Steam would be on the list twice."""
+        (self.root / 'var/home/deck').symlink_to(self.root / 'var/home/ps5')
+        self.assertEqual(self.program.homes(), [str(self.root / 'var/home/ps5')])
+        self.start()
+        self.assertEqual([p for p in self.listed() if '/deck/' in p], [])
+        self.assertIn('var/home/ps5/.local/share/Steam/steamrt64/libcef.so', self.listed())
+
+    def test_too_much_leaves_the_largest_out(self):
+        self.program.MAX = 100 * PAGE        # libcef.so: 90 pages, appinfo.vdf: 400, libGL.so: 5
+        self.assertRegex(self.start(), r'^\d+ files, 0 MiB for the next starts, 1 MiB in large files left out$')
+        got = self.listed()
+        self.assertNotIn('var/home/ps5/.local/share/Steam/appcache/appinfo.vdf', got)
+        self.assertEqual(got['var/home/ps5/.local/share/Steam/steamrt64/libcef.so'], '100+70,380+20')
+        self.assertEqual(got['usr/lib64/libGL.so'], '10+5')
 
     def test_damaged_list_and_missing_files(self):
         self.start()
