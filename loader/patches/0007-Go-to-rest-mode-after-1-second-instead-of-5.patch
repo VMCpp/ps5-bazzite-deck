@@ -1,0 +1,26 @@
+From 312dcb62a4b6f2540a050258c4c45da7b63440de Mon Sep 17 00:00:00 2001
+From: VMCpp <30407192+VMCpp@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 17:18:13 +0100
+Subject: [PATCH] Go to rest mode after 1 second instead of 5
+
+The pause only gives time to read the message on the screen.
+---
+ source/main.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/source/main.c b/source/main.c
+index 0106aac..82dd1bf 100644
+--- a/source/main.c
++++ b/source/main.c
+@@ -64,7 +64,7 @@ int main(void) {
+          "for the orange light to stop "
+          "blinking and then wakeup to Linux :)\n");
+ 
+-  sleep(5);
++  sleep(1);
+   enter_rest_mode();
+   unmount_gameos_drives();
+ 
+-- 
+2.55.0.windows.5
+
