@@ -88,7 +88,8 @@ initramfs emergency shell, `ps5-rollback` does that by itself (below). The files
   splash (its picture takes the HDMI chip 2 s, and the start waited for it). A start that takes long shows what it waits
   for (`ps5-slow-start`).
 - Game Mode starts Steam without `cardwire` (`steam-direct.sh`), which picks one of two graphics chips. Its service is
-  off (`features/one-console/units-off`), and without it `cardwire` starts nothing.
+  off (`features/one-console/units-off`), and without it `cardwire` starts nothing. As a side effect that service had
+  the TV set up while the system was still starting; `ps5-wake-graphics.service` does that now.
 - Steam's OS Update Channel switches between this image's `:stable` and `:beta` (`os-branch-select`).
 - Identity: `os-release` and `image-info.json` name this image, its channel and where to get help.
 - The emergency and rescue shells open without a root password; SSH and the text consoles on tty2 to tty6 are on.

@@ -1,0 +1,16 @@
+[Unit]
+Description=PS5: sets the TV up before Game Mode needs the graphics chip
+# When the last program closes the graphics chip, the kernel gives the TV back to its own console. The first time that is
+# a full setup of the TV, about 1.5 s, and the program that closed the chip waits for it. That was gamescope, which opens
+# and closes the chip while it looks for a graphics driver. This does it as soon as the console is there
+# (99-ps5-wake-graphics.rules), beside the rest of the start. Nothing waits for it, unlike a setup by the console itself,
+# which kernel/config/ps5.config puts off: that one is part of loading the driver.
+DefaultDependencies=no
+ConditionPathExists=/dev/dri/renderD128
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=exec
+# opened and closed, nothing else. Not card0: whoever opens that first owns the display
+ExecStart=/bin/sh -c ': < /dev/dri/renderD128'

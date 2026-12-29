@@ -22,7 +22,7 @@ kernel's `/sys/firmware/ps5` (the GPU's PCI ID on older kernels), through `/usr/
 | `install` | first boot settings, root partition growth, swap file, SELinux relabel | all (Pro: old GPU limit removed once) |
 | `reboot` | warm reboot into Linux with kexec, kernel options for one restart (`ps5-try`), reboot to the PS5 system | all |
 | `power` | `ps5-perf` and the Oberon power settings (TuneD stays off from the first moment), `ps5-fan`, clock-gating check, USB runtime power policy | Oberon (original, revised); Pro boost only on the Pro; fan all |
-| `graphics` | DirectMesh, the mesh-shader RADV, as the session's Vulkan driver | Oberon |
+| `graphics` | DirectMesh, the mesh-shader RADV, as the session's Vulkan driver (Oberon); the TV is set up before Game Mode needs the graphics chip (`ps5-wake-graphics`) | all |
 | `session` | Game Mode session hooks (waits for the graphics chip, a first picture while Steam starts), autologin clock fix, sessions that end before the network does | all |
 | `bluetooth` | IW620, MediaTek and Pro Bluetooth: controller import, connectable mode, revive, a controller that is dead after a wake, the Pro's own address | all (Pro address only on the Pro) |
 | `wifi` | IW620 Wi-Fi driver options, NetworkManager settings, repair service, Bazzite's Wi-Fi migration only once | all |

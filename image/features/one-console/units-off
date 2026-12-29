@@ -1,8 +1,8 @@
 # What Bazzite starts for hardware and uses that this console doesn't have. build.sh disables and masks each one;
 # sudo systemctl unmask NAME, then sudo systemctl enable --now NAME bring one back.
 
-# switches between two graphics chips. It starts the graphics driver for that, 2 s while Game Mode starts. Bazzite's
-# Game Mode started Steam through its program: build_files/steam-direct.sh takes that out
+# switches between two graphics chips. Bazzite's Game Mode started Steam through its program: build_files/steam-direct.sh
+# takes that out. By looking at the chip it also had the TV set up early: ps5-wake-graphics.service (graphics) does that now
 cardwired.service
 # Intel's power and heat control
 intel_lpmd.service
